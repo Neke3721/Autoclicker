@@ -1,4 +1,4 @@
-use crate::config::{Language, OverlayPosition};
+use crate::config::{Language, OverlayPosition, Theme};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -41,6 +41,7 @@ const WM_APP_SET_VISIBLE: u32 = 0x8001;
 const WM_APP_SET_OPACITY: u32 = 0x8002;
 const WM_APP_SET_POSITION: u32 = 0x8003;
 const WM_APP_SET_LANGUAGE: u32 = 0x8004;
+const WM_APP_SET_THEME: u32 = 0x8005;
 const FADE_TIMER_ID: usize = 1;
 const FADE_INTERVAL_MS: u32 = 15;
 const FADE_STEP: i32 = 28;
@@ -207,6 +208,7 @@ struct OverlayAnimState {
     scale: f32,
     position: OverlayPosition,
     language: Language,
+    theme: Theme,
 }
 
 thread_local! {
@@ -221,6 +223,7 @@ thread_local! {
             scale: 1.0,
             position: OverlayPosition::RightCenter,
             language: Language::En,
+            theme: Theme::Oled,
         })
     };
 }
@@ -340,7 +343,7 @@ fn blend_text_pixel(pixmap: &mut Pixmap, px: i32, py: i32, r: u8, g: u8, b: u8, 
     data[idx + 3] = ((sa + da * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
 }
 
-fn render_overlay_bgra(scale: f32, lang: Language) -> (u32, u32, Vec<u8>) {
+fn render_overlay_bgra(scale: f32, lang: Language, theme: Theme) -> (u32, u32, Vec<u8>) {
     let text = overlay_text(lang);
     let font = load_system_bold_font();
     let px_scale = PxScale::from(16.0 * scale);
@@ -401,18 +404,28 @@ fn render_overlay_bgra(scale: f32, lang: Language) -> (u32, u32, Vec<u8>) {
     if let Some(bg_path) =
         rounded_rect_path(inset, inset, w - inset * 2.0, h - inset * 2.0, radius)
     {
+        let (bg_col, border_col) = match theme {
+            Theme::Oled => (
+                Color::from_rgba8(0, 0, 0, 255),
+                Color::from_rgba8(44, 46, 52, 255),
+            ),
+            Theme::Dark => (
+                Color::from_rgba8(15, 16, 19, 240),
+                Color::from_rgba8(56, 59, 66, 255),
+            ),
+        };
         let mut paint = Paint {
             anti_alias: true,
             ..Default::default()
         };
-        paint.set_color(Color::from_rgba8(15, 16, 19, 240));
+        paint.set_color(bg_col);
         pixmap.fill_path(&bg_path, &paint, FillRule::Winding, Transform::identity(), None);
 
         let mut border_paint = Paint {
             anti_alias: true,
             ..Default::default()
         };
-        border_paint.set_color(Color::from_rgba8(56, 59, 66, 255));
+        border_paint.set_color(border_col);
         let stroke = Stroke {
             width: 1.5 * scale,
             ..Default::default()
@@ -473,9 +486,10 @@ unsafe fn upload_overlay_surface(
     scale: f32,
     pos: OverlayPosition,
     lang: Language,
+    theme: Theme,
     alpha: u8,
 ) -> (i32, i32) {
-    let (width, height, bgra) = render_overlay_bgra(scale, lang);
+    let (width, height, bgra) = render_overlay_bgra(scale, lang, theme);
     let (pos_x, pos_y) = compute_overlay_pos(pos, width as i32, height as i32, scale);
 
     let screen_dc = GetDC(null_mut());
@@ -605,12 +619,27 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_APP_SET_LANGUAGE => {
             let lang = Language::from_u8(wparam as u8);
-            let (scale, pos, alpha) = ANIM_STATE.with(|cell| {
+            let (scale, pos, theme, alpha) = ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
                 st.language = lang;
-                (st.scale, st.position, st.current_alpha as u8)
+                (st.scale, st.position, st.theme, st.current_alpha as u8)
             });
-            let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, alpha);
+            let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, theme, alpha);
+            ANIM_STATE.with(|cell| {
+                let mut st = cell.borrow_mut();
+                st.width = w;
+                st.height = h;
+            });
+            return 0;
+        }
+        WM_APP_SET_THEME => {
+            let theme = Theme::from_u8(wparam as u8);
+            let (scale, pos, lang, alpha) = ANIM_STATE.with(|cell| {
+                let mut st = cell.borrow_mut();
+                st.theme = theme;
+                (st.scale, st.position, st.language, st.current_alpha as u8)
+            });
+            let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, theme, alpha);
             ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
                 st.width = w;
@@ -652,6 +681,7 @@ impl OverlayHandle {
         initial_position: OverlayPosition,
         initial_opacity: f32,
         initial_lang: Language,
+        initial_theme: Theme,
     ) -> Self {
         let hwnd_arc = Arc::new(AtomicUsize::new(0));
         let hwnd_for_thread = Arc::clone(&hwnd_arc);
@@ -706,7 +736,8 @@ impl OverlayHandle {
                 return;
             }
 
-            let (w, h) = upload_overlay_surface(hwnd, scale, initial_position, initial_lang, 0);
+            let (w, h) =
+                upload_overlay_surface(hwnd, scale, initial_position, initial_lang, initial_theme, 0);
 
             ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
@@ -716,6 +747,7 @@ impl OverlayHandle {
                 st.scale = scale;
                 st.position = initial_position;
                 st.language = initial_lang;
+                st.theme = initial_theme;
             });
 
             SetWindowPos(
@@ -783,6 +815,15 @@ impl OverlayHandle {
         if !hwnd.is_null() {
             unsafe {
                 PostMessageW(hwnd, WM_APP_SET_LANGUAGE, lang.to_u8() as usize, 0);
+            }
+        }
+    }
+
+    pub fn set_theme(&self, theme: Theme) {
+        let hwnd = self.hwnd.load(Ordering::Acquire) as *mut c_void;
+        if !hwnd.is_null() {
+            unsafe {
+                PostMessageW(hwnd, WM_APP_SET_THEME, theme.to_u8() as usize, 0);
             }
         }
     }

@@ -13,6 +13,28 @@ pub enum Language {
     Pl,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Theme {
+    Dark,
+    Oled,
+}
+
+impl Theme {
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Theme::Dark => 0,
+            Theme::Oled => 1,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Theme::Oled,
+            _ => Theme::Dark,
+        }
+    }
+}
+
 impl Language {
     pub fn to_u8(self) -> u8 {
         match self {
@@ -239,6 +261,7 @@ impl OverlayPosition {
 #[serde(default)]
 pub struct AppConfig {
     pub language: Language,
+    pub theme: Theme,
 
     pub cps: u32,
     pub random_cps: bool,
@@ -274,6 +297,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             language: Language::En,
+            theme: Theme::Oled,
 
             cps: 10,
             random_cps: false,

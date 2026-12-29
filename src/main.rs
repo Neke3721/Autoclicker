@@ -55,6 +55,7 @@ const PM_REMOVE: u32 = 0x0001;
 const HOTKEY_ID: i32 = 1;
 
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+const ERROR_ALREADY_EXISTS: u32 = 183;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -88,6 +89,16 @@ struct MOUSEINPUT {
 struct INPUT {
     type_: u32,
     mi: MOUSEINPUT,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexW(
+        lp_mutex_attributes: *const c_void,
+        b_initial_owner: i32,
+        lp_name: *const u16,
+    ) -> *mut c_void;
+    fn GetLastError() -> u32;
 }
 
 #[link(name = "user32")]
@@ -667,6 +678,15 @@ fn run_input_listener(
 }
 
 fn main() {
+    let mutex_name: Vec<u16> = "Local\\AutoclickerSingleInstanceMutex\0"
+        .encode_utf16()
+        .collect();
+    let _instance_mutex = unsafe { CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr()) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        tray::show_main_window();
+        return;
+    }
+
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -677,6 +697,7 @@ fn main() {
         initial_cfg.overlay_position,
         initial_cfg.overlay_opacity,
         initial_lang,
+        initial_cfg.theme,
     );
 
     let shared = Arc::new(SharedState {

@@ -1,6 +1,6 @@
 use crate::config::{
     AppConfig, AutoStopMode, ClickButton, ClickPositionMode, ClickType, Language, OverlayPosition,
-    TriggerMode,
+    Theme, TriggerMode,
 };
 use crate::gfx::{Canvas, Fonts, Rect};
 use crate::overlay::OverlayHandle;
@@ -63,6 +63,8 @@ const SRCCOPY: u32 = 0x00CC_0020;
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19;
+const DWMWA_BORDER_COLOR: u32 = 34;
+const DWMWA_CAPTION_COLOR: u32 = 35;
 
 const VK_BACK: usize = 0x08;
 const VK_RETURN: usize = 0x0D;
@@ -300,6 +302,7 @@ enum ActiveTab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ControlId {
+    ThemeBtn,
     FlagBtn,
     TrayBtn,
     TabClicker,
@@ -489,6 +492,122 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
     Color::from_rgba8(r, g, b, a)
 }
 
+struct Palette {
+    bg: Color,
+    card: Color,
+    border: Color,
+    surface: Color,
+    hover: Color,
+    selected: Color,
+    sel_border: Color,
+    accent: Color,
+    warn: Color,
+    pill_active_bg: Color,
+    pill_active_bd: Color,
+    check_bg: Color,
+    check_border: Color,
+    track: Color,
+    num_disabled_bg: Color,
+    num_disabled_bd: Color,
+    num_bg: Color,
+    num_hover_bg: Color,
+    num_focus_bg: Color,
+    num_border: Color,
+    dd_disabled_bg: Color,
+    popup_bg: Color,
+}
+
+fn palette(theme: Theme) -> Palette {
+    match theme {
+        Theme::Oled => Palette {
+            bg: rgba(0, 0, 0, 255),
+            card: rgba(0, 0, 0, 255),
+            border: rgba(36, 38, 44, 255),
+            surface: rgba(0, 0, 0, 255),
+            hover: rgba(20, 22, 28, 255),
+            selected: rgba(28, 32, 42, 255),
+            sel_border: rgba(76, 86, 108, 255),
+            accent: rgba(46, 204, 113, 255),
+            warn: rgba(245, 198, 92, 255),
+            pill_active_bg: rgba(0, 0, 0, 255),
+            pill_active_bd: rgba(46, 204, 113, 150),
+            check_bg: rgba(10, 28, 18, 255),
+            check_border: rgba(44, 48, 56, 255),
+            track: rgba(28, 30, 36, 255),
+            num_disabled_bg: rgba(0, 0, 0, 255),
+            num_disabled_bd: rgba(26, 28, 34, 255),
+            num_bg: rgba(0, 0, 0, 255),
+            num_hover_bg: rgba(18, 20, 26, 255),
+            num_focus_bg: rgba(22, 25, 32, 255),
+            num_border: rgba(40, 43, 52, 255),
+            dd_disabled_bg: rgba(0, 0, 0, 255),
+            popup_bg: rgba(0, 0, 0, 255),
+        },
+        Theme::Dark => Palette {
+            bg: rgba(17, 18, 22, 255),
+            card: rgba(24, 26, 31, 255),
+            border: rgba(40, 43, 52, 255),
+            surface: rgba(32, 35, 42, 255),
+            hover: rgba(42, 46, 55, 255),
+            selected: rgba(46, 52, 66, 255),
+            sel_border: rgba(82, 92, 114, 255),
+            accent: rgba(46, 204, 113, 255),
+            warn: rgba(245, 198, 92, 255),
+            pill_active_bg: rgba(22, 38, 30, 255),
+            pill_active_bd: rgba(46, 204, 113, 110),
+            check_bg: rgba(46, 204, 113, 45),
+            check_border: rgba(50, 54, 65, 255),
+            track: rgba(38, 41, 50, 255),
+            num_disabled_bg: rgba(22, 24, 29, 255),
+            num_disabled_bd: rgba(34, 37, 45, 255),
+            num_bg: rgba(29, 32, 39, 255),
+            num_hover_bg: rgba(38, 42, 50, 255),
+            num_focus_bg: rgba(38, 43, 54, 255),
+            num_border: rgba(44, 48, 58, 255),
+            dd_disabled_bg: rgba(26, 28, 34, 255),
+            popup_bg: rgba(28, 30, 37, 255),
+        },
+    }
+}
+
+unsafe fn apply_window_theme(hwnd: *mut c_void, theme: Theme) {
+    let dark: i32 = 1;
+    if DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &dark as *const i32 as *const c_void,
+        size_of::<i32>() as u32,
+    ) != 0
+    {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE_OLD,
+            &dark as *const i32 as *const c_void,
+            size_of::<i32>() as u32,
+        );
+    }
+    let caption_color: u32 = match theme {
+        Theme::Oled => 0x0000_0000,
+        Theme::Dark => 0x0016_1211,
+    };
+    DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_CAPTION_COLOR,
+        &caption_color as *const u32 as *const c_void,
+        size_of::<u32>() as u32,
+    );
+    let border_color: u32 = match theme {
+        Theme::Oled => 0x002C_2624,
+        Theme::Dark => 0x0034_2B28,
+    };
+    DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_BORDER_COLOR,
+        &border_color as *const u32 as *const c_void,
+        size_of::<u32>() as u32,
+    );
+}
+
 const RGB_TEXT: (u8, u8, u8) = (232, 236, 242);
 const RGB_MUTED: (u8, u8, u8) = (142, 149, 162);
 const RGB_ACCENT: (u8, u8, u8) = (46, 204, 113);
@@ -574,7 +693,7 @@ impl WindowState {
         self.canvas = Canvas::new(client_w.max(1) as u32, client_h.max(1) as u32, self.scale);
     }
 
-    fn apply_config_change(&self, old_cfg: &AppConfig, mut new_cfg: AppConfig) {
+    fn apply_config_change(&self, hwnd: *mut c_void, old_cfg: &AppConfig, mut new_cfg: AppConfig) {
         new_cfg.sanitize();
         if new_cfg == *old_cfg {
             return;
@@ -582,6 +701,12 @@ impl WindowState {
         if new_cfg.language != old_cfg.language {
             self.tray.set_language(new_cfg.language);
             self.overlay.set_language(new_cfg.language);
+        }
+        if new_cfg.theme != old_cfg.theme {
+            self.overlay.set_theme(new_cfg.theme);
+            unsafe {
+                apply_window_theme(hwnd, new_cfg.theme);
+            }
         }
         if new_cfg.overlay_position != old_cfg.overlay_position {
             self.overlay.set_position(new_cfg.overlay_position);
@@ -652,18 +777,18 @@ impl WindowState {
         }
     }
 
-    fn commit_focused_num(&mut self) {
+    fn commit_focused_num(&mut self, hwnd: *mut c_void) {
         if let Some((id, text)) = self.focused_num.take() {
             if let Ok(val) = text.trim().parse::<i32>() {
                 let old_cfg = self.shared.config.lock().unwrap().clone();
                 let mut new_cfg = old_cfg.clone();
                 self.set_numeric_val(&mut new_cfg, id, val);
-                self.apply_config_change(&old_cfg, new_cfg);
+                self.apply_config_change(hwnd, &old_cfg, new_cfg);
             }
         }
     }
 
-    fn update_slider_from_x(&mut self, id: ControlId, rect: Rect, mx: f32) {
+    fn update_slider_from_x(&mut self, hwnd: *mut c_void, id: ControlId, rect: Rect, mx: f32) {
         let frac = ((mx - (rect.x + 6.0)) / (rect.w - 12.0).max(1.0)).clamp(0.0, 1.0);
         let old_cfg = self.shared.config.lock().unwrap().clone();
         let mut cfg = old_cfg.clone();
@@ -689,7 +814,7 @@ impl WindowState {
             }
             _ => {}
         }
-        self.apply_config_change(&old_cfg, cfg);
+        self.apply_config_change(hwnd, &old_cfg, cfg);
     }
 
     fn hit_test(&self, mx: f32, my: f32) -> Option<(ControlId, Rect)> {
@@ -719,15 +844,16 @@ impl WindowState {
         let desired_h = self.compute_content_height(&cfg, recording_hint.is_some());
         self.ensure_window_size(hwnd, desired_h);
 
-        let col_bg = rgba(17, 18, 22, 255);
-        let col_card = rgba(24, 26, 31, 255);
-        let col_border = rgba(40, 43, 52, 255);
-        let col_surface = rgba(32, 35, 42, 255);
-        let col_hover = rgba(42, 46, 55, 255);
-        let col_selected = rgba(46, 52, 66, 255);
-        let col_sel_border = rgba(82, 92, 114, 255);
-        let col_accent = rgba(46, 204, 113, 255);
-        let col_warn = rgba(245, 198, 92, 255);
+        let p = palette(cfg.theme);
+        let col_bg = p.bg;
+        let col_card = p.card;
+        let col_border = p.border;
+        let col_surface = p.surface;
+        let col_hover = p.hover;
+        let col_selected = p.selected;
+        let col_sel_border = p.sel_border;
+        let col_accent = p.accent;
+        let col_warn = p.warn;
 
         self.hitboxes.clear();
         self.popup_hitboxes.clear();
@@ -746,12 +872,7 @@ impl WindowState {
         let pill_w = 12.0 + 8.0 + 7.0 + status_tw + 12.0;
         let pill_r = Rect::new(pad, y + 1.0, pill_w, 28.0);
         let (pill_bg, pill_bd, dot_c, txt_c) = if is_clicking {
-            (
-                rgba(22, 38, 30, 255),
-                rgba(46, 204, 113, 110),
-                col_accent,
-                RGB_ACCENT,
-            )
+            (p.pill_active_bg, p.pill_active_bd, col_accent, RGB_ACCENT)
         } else {
             (col_card, col_border, rgba(142, 149, 162, 255), RGB_MUTED)
         };
@@ -832,6 +953,31 @@ impl WindowState {
             cfg.language,
         );
         self.hitboxes.push((ControlId::FlagBtn, flag_btn_r));
+
+        let theme_w = 54.0;
+        let theme_r = Rect::new(flag_btn_r.x - 6.0 - theme_w, y + 1.0, theme_w, 28.0);
+        let theme_hov = self.hovered == Some(ControlId::ThemeBtn);
+        let theme_label = match cfg.theme {
+            Theme::Oled => "OLED",
+            Theme::Dark => "Dark",
+        };
+        self.canvas.rounded_box(
+            theme_r,
+            6.0,
+            if theme_hov { col_hover } else { col_card },
+            1.0,
+            if theme_hov { col_sel_border } else { col_border },
+        );
+        self.canvas.draw_text_centered(
+            &self.fonts,
+            true,
+            13.5,
+            theme_r.cx(),
+            theme_r.cy(),
+            theme_label,
+            if theme_hov { RGB_TEXT } else { RGB_MUTED },
+        );
+        self.hitboxes.push((ControlId::ThemeBtn, theme_r));
 
         y += 30.0 + 10.0;
 
@@ -1351,7 +1497,7 @@ impl WindowState {
                 let dd_r = Rect::new(cx + cw - dd_w, row1_y, dd_w, 28.0);
                 let dd_hov = self.hovered == Some(ControlId::DropdownOverlayPos);
                 let dd_fill = if !cfg.overlay_enabled {
-                    rgba(26, 28, 34, 255)
+                    p.dd_disabled_bg
                 } else if self.dropdown_open {
                     col_selected
                 } else if dd_hov {
@@ -1452,7 +1598,7 @@ impl WindowState {
                 self.canvas.rounded_box(
                     popup_r,
                     7.0,
-                    rgba(28, 30, 37, 255),
+                    p.popup_bg,
                     1.0,
                     col_sel_border,
                 );
@@ -1495,18 +1641,19 @@ impl WindowState {
     }
 
     fn draw_seg(&mut self, r: Rect, label: &str, selected: bool, id: ControlId) {
+        let p = palette(self.shared.config.lock().unwrap().theme);
         let hov = self.hovered == Some(id);
         let fill = if selected {
-            rgba(46, 52, 66, 255)
+            p.selected
         } else if hov {
-            rgba(42, 46, 55, 255)
+            p.hover
         } else {
-            rgba(32, 35, 42, 255)
+            p.surface
         };
         let border = if selected || hov {
-            rgba(82, 92, 114, 255)
+            p.sel_border
         } else {
-            rgba(40, 43, 52, 255)
+            p.border
         };
         self.canvas.rounded_box(r, 6.0, fill, 1.0, border);
         self.canvas.draw_text_centered(
@@ -1522,21 +1669,22 @@ impl WindowState {
     }
 
     fn draw_checkbox(&mut self, r: Rect, label: &str, checked: bool, id: ControlId) {
+        let p = palette(self.shared.config.lock().unwrap().theme);
         let hov = self.hovered == Some(id);
         let box_r = Rect::new(r.x, r.cy() - 8.5, 17.0, 17.0);
         let fill = if checked {
-            rgba(46, 204, 113, 45)
+            p.check_bg
         } else if hov {
-            rgba(42, 46, 55, 255)
+            p.hover
         } else {
-            rgba(32, 35, 42, 255)
+            p.surface
         };
         let border = if checked {
             rgba(46, 204, 113, 190)
         } else if hov {
-            rgba(82, 92, 114, 255)
+            p.sel_border
         } else {
-            rgba(50, 54, 65, 255)
+            p.check_border
         };
         self.canvas.rounded_box(box_r, 4.0, fill, 1.0, border);
         if checked {
@@ -1591,9 +1739,9 @@ impl WindowState {
         let active = self.active_slider.map(|(aid, _)| aid) == Some(slider_id);
         let hov = self.hovered == Some(slider_id) || active;
 
+        let p = palette(self.shared.config.lock().unwrap().theme);
         let track_r = Rect::new(slider_r.x + 6.0, cy - 2.5, slider_r.w - 12.0, 5.0);
-        self.canvas
-            .fill_rounded_rect(track_r, 2.5, rgba(38, 41, 50, 255));
+        self.canvas.fill_rounded_rect(track_r, 2.5, p.track);
 
         let fill_w = (track_r.w * frac).max(0.0);
         if fill_w > 1.0 {
@@ -1628,25 +1776,26 @@ impl WindowState {
         suffix: &str,
         enabled: bool,
     ) {
+        let p = palette(self.shared.config.lock().unwrap().theme);
         let focused = self.focused_num.as_ref().map(|(fid, _)| *fid) == Some(id);
         let hov = enabled && (self.hovered == Some(id) || focused);
         let fill = if !enabled {
-            rgba(22, 24, 29, 255)
+            p.num_disabled_bg
         } else if focused {
-            rgba(38, 43, 54, 255)
+            p.num_focus_bg
         } else if hov {
-            rgba(38, 42, 50, 255)
+            p.num_hover_bg
         } else {
-            rgba(29, 32, 39, 255)
+            p.num_bg
         };
         let border = if !enabled {
-            rgba(34, 37, 45, 255)
+            p.num_disabled_bd
         } else if focused {
             rgba(105, 118, 148, 255)
         } else if hov {
-            rgba(82, 92, 114, 255)
+            p.sel_border
         } else {
-            rgba(44, 48, 58, 255)
+            p.num_border
         };
 
         self.canvas.rounded_box(r, 7.5, fill, 1.0, border);
@@ -1742,13 +1891,19 @@ impl WindowState {
             self.dropdown_open = false;
         }
         if !id.is_numeric() {
-            self.commit_focused_num();
+            self.commit_focused_num(hwnd);
         }
 
         let old_cfg = self.shared.config.lock().unwrap().clone();
         let mut cfg = old_cfg.clone();
 
         match id {
+            ControlId::ThemeBtn => {
+                cfg.theme = match cfg.theme {
+                    Theme::Oled => Theme::Dark,
+                    Theme::Dark => Theme::Oled,
+                };
+            }
             ControlId::FlagBtn => {
                 cfg.language = match cfg.language {
                     Language::En => Language::Pl,
@@ -1830,7 +1985,7 @@ impl WindowState {
                 unsafe {
                     SetCapture(hwnd);
                 }
-                self.update_slider_from_x(id, rect, mx);
+                self.update_slider_from_x(hwnd, id, rect, mx);
                 return;
             }
             id if id.is_numeric() => {
@@ -1844,7 +1999,7 @@ impl WindowState {
             _ => {}
         }
 
-        self.apply_config_change(&old_cfg, cfg);
+        self.apply_config_change(hwnd, &old_cfg, cfg);
     }
 }
 
@@ -1900,7 +2055,7 @@ unsafe extern "system" fn main_wnd_proc(
                     let (mx, my) = lparam_xy(lparam, st.scale);
 
                     if let Some((sid, srect)) = st.active_slider {
-                        st.update_slider_from_x(sid, srect, mx);
+                        st.update_slider_from_x(hwnd, sid, srect, mx);
                         need_repaint = true;
                         return;
                     }
@@ -1922,7 +2077,7 @@ unsafe extern "system" fn main_wnd_proc(
                             let old_cfg = st.shared.config.lock().unwrap().clone();
                             let mut cfg = old_cfg.clone();
                             st.set_numeric_val(&mut cfg, nid, new_val);
-                            st.apply_config_change(&old_cfg, cfg);
+                            st.apply_config_change(hwnd, &old_cfg, cfg);
                             need_repaint = true;
                         }
                         return;
@@ -1963,7 +2118,7 @@ unsafe extern "system" fn main_wnd_proc(
                         st.handle_click(hwnd, id, rect, mx);
                     } else {
                         st.dropdown_open = false;
-                        st.commit_focused_num();
+                        st.commit_focused_num(hwnd);
                     }
                 }
             });
@@ -2041,7 +2196,7 @@ unsafe extern "system" fn main_wnd_proc(
                             }
                             _ => return,
                         }
-                        st.apply_config_change(&old_cfg, cfg);
+                        st.apply_config_change(hwnd, &old_cfg, cfg);
                         need_repaint = true;
                     }
                 }
@@ -2058,7 +2213,7 @@ unsafe extern "system" fn main_wnd_proc(
                     if st.focused_num.is_some() {
                         match wparam {
                             VK_RETURN => {
-                                st.commit_focused_num();
+                                st.commit_focused_num(hwnd);
                                 handled = true;
                             }
                             VK_ESCAPE => {
@@ -2232,21 +2387,8 @@ pub fn run_window(
             return;
         }
 
-        let dark: i32 = 1;
-        if DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark as *const i32 as *const c_void,
-            size_of::<i32>() as u32,
-        ) != 0
-        {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE_OLD,
-                &dark as *const i32 as *const c_void,
-                size_of::<i32>() as u32,
-            );
-        }
+        let initial_theme = shared.config.lock().unwrap().theme;
+        apply_window_theme(hwnd, initial_theme);
 
         if !icon_big.is_null() {
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, icon_big as isize);
