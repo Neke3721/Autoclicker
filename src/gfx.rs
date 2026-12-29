@@ -1,0 +1,440 @@
+use crate::config::Language;
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn cx(self) -> f32 {
+        self.x + self.w * 0.5
+    }
+
+    pub fn cy(self) -> f32 {
+        self.y + self.h * 0.5
+    }
+
+    pub fn contains(self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+
+    pub fn inset(self, d: f32) -> Self {
+        Self {
+            x: self.x + d,
+            y: self.y + d,
+            w: (self.w - 2.0 * d).max(0.0),
+            h: (self.h - 2.0 * d).max(0.0),
+        }
+    }
+}
+
+pub struct Fonts {
+    pub regular: Option<FontVec>,
+    pub bold: Option<FontVec>,
+}
+
+impl Fonts {
+    pub fn load() -> Self {
+        let regular = load_font(&[
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+        ]);
+        let bold = load_font(&[
+            r"C:\Windows\Fonts\seguisb.ttf",
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            r"C:\Windows\Fonts\arialbd.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+        ]);
+        Self { regular, bold }
+    }
+
+    pub fn pick(&self, bold: bool) -> Option<&FontVec> {
+        if bold {
+            self.bold.as_ref().or(self.regular.as_ref())
+        } else {
+            self.regular.as_ref().or(self.bold.as_ref())
+        }
+    }
+}
+
+fn load_font(paths: &[&str]) -> Option<FontVec> {
+    for p in paths {
+        if let Ok(bytes) = std::fs::read(p) {
+            if let Ok(font) = FontVec::try_from_vec(bytes) {
+                return Some(font);
+            }
+        }
+    }
+    None
+}
+
+pub struct Canvas {
+    pub pixmap: Pixmap,
+    pub scale: f32,
+}
+
+impl Canvas {
+    pub fn new(width_px: u32, height_px: u32, scale: f32) -> Self {
+        let w = width_px.max(1);
+        let h = height_px.max(1);
+        Self {
+            pixmap: Pixmap::new(w, h).expect("Failed to allocate canvas"),
+            scale,
+        }
+    }
+
+    pub fn clear(&mut self, color: Color) {
+        self.pixmap.fill(color);
+    }
+
+    fn s(&self, v: f32) -> f32 {
+        v * self.scale
+    }
+
+    pub fn fill_rounded_rect(&mut self, r: Rect, radius: f32, color: Color) {
+        let Some(path) = rounded_rect_path(
+            self.s(r.x),
+            self.s(r.y),
+            self.s(r.w),
+            self.s(r.h),
+            self.s(radius),
+        ) else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color(color);
+        self.pixmap
+            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    pub fn stroke_rounded_rect(&mut self, r: Rect, radius: f32, width: f32, color: Color) {
+        let half = width * 0.5;
+        let ir = r.inset(half);
+        let Some(path) = rounded_rect_path(
+            self.s(ir.x),
+            self.s(ir.y),
+            self.s(ir.w),
+            self.s(ir.h),
+            self.s((radius - half).max(0.0)),
+        ) else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color(color);
+        let stroke = Stroke {
+            width: self.s(width),
+            ..Default::default()
+        };
+        self.pixmap
+            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    pub fn rounded_box(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        fill: Color,
+        border_width: f32,
+        border_color: Color,
+    ) {
+        self.fill_rounded_rect(r, radius, fill);
+        if border_width > 0.0 {
+            self.stroke_rounded_rect(r, radius, border_width, border_color);
+        }
+    }
+
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: Color) {
+        let Some(path) = PathBuilder::from_circle(self.s(cx), self.s(cy), self.s(radius)) else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color(color);
+        self.pixmap
+            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    pub fn draw_checkmark(&mut self, r: Rect, color: Color) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(self.s(r.x + r.w * 0.22), self.s(r.y + r.h * 0.52));
+        pb.line_to(self.s(r.x + r.w * 0.43), self.s(r.y + r.h * 0.74));
+        pb.line_to(self.s(r.x + r.w * 0.78), self.s(r.y + r.h * 0.28));
+        let Some(path) = pb.finish() else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color(color);
+        let stroke = Stroke {
+            width: self.s(1.8),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        self.pixmap
+            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    pub fn draw_chevron_down(&mut self, cx: f32, cy: f32, size: f32, color: Color) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(self.s(cx - size), self.s(cy - size * 0.45));
+        pb.line_to(self.s(cx), self.s(cy + size * 0.55));
+        pb.line_to(self.s(cx + size), self.s(cy - size * 0.45));
+        let Some(path) = pb.finish() else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color(color);
+        let stroke = Stroke {
+            width: self.s(1.4),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        self.pixmap
+            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    pub fn draw_flag(&mut self, r: Rect, lang: Language) {
+        let px_x = self.s(r.x).floor() as i32;
+        let px_y = self.s(r.y).floor() as i32;
+        let px_w = self.s(r.w).ceil().max(1.0) as u32;
+        let px_h = self.s(r.h).ceil().max(1.0) as u32;
+
+        let Some(mut sub) = Pixmap::new(px_w, px_h) else {
+            return;
+        };
+        let fw = px_w as f32;
+        let fh = px_h as f32;
+
+        match lang {
+            Language::Pl => {
+                sub.fill(Color::from_rgba8(245, 245, 248, 255));
+                if let Some(bot) = tiny_skia::Rect::from_xywh(0.0, fh * 0.5, fw, fh * 0.5) {
+                    let mut p = Paint::default();
+                    p.set_color(Color::from_rgba8(220, 20, 60, 255));
+                    sub.fill_rect(bot, &p, Transform::identity(), None);
+                }
+            }
+            Language::En => {
+                let blue = Color::from_rgba8(1, 33, 105, 255);
+                let white = Color::from_rgba8(245, 245, 248, 255);
+                let red = Color::from_rgba8(200, 16, 46, 255);
+                sub.fill(blue);
+
+                let stroke_diag = |pm: &mut Pixmap, width: f32, col: Color| {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(0.0, 0.0);
+                    pb.line_to(fw, fh);
+                    pb.move_to(fw, 0.0);
+                    pb.line_to(0.0, fh);
+                    if let Some(path) = pb.finish() {
+                        let mut p = Paint {
+                            anti_alias: true,
+                            ..Default::default()
+                        };
+                        p.set_color(col);
+                        let st = Stroke {
+                            width,
+                            ..Default::default()
+                        };
+                        pm.stroke_path(&path, &p, &st, Transform::identity(), None);
+                    }
+                };
+
+                stroke_diag(&mut sub, self.s(3.0), white);
+                stroke_diag(&mut sub, self.s(1.3), red);
+
+                let w_bar = (fh * 0.34).max(self.s(3.4));
+                let r_bar = (fh * 0.20).max(self.s(1.9));
+                let fill_bar = |pm: &mut Pixmap, rx: f32, ry: f32, rw: f32, rh: f32, col: Color| {
+                    if let Some(rr) = tiny_skia::Rect::from_xywh(rx, ry, rw, rh) {
+                        let mut p = Paint::default();
+                        p.set_color(col);
+                        pm.fill_rect(rr, &p, Transform::identity(), None);
+                    }
+                };
+                fill_bar(&mut sub, 0.0, (fh - w_bar) * 0.5, fw, w_bar, white);
+                fill_bar(&mut sub, (fw - w_bar) * 0.5, 0.0, w_bar, fh, white);
+                fill_bar(&mut sub, 0.0, (fh - r_bar) * 0.5, fw, r_bar, red);
+                fill_bar(&mut sub, (fw - r_bar) * 0.5, 0.0, r_bar, fh, red);
+            }
+        }
+
+        self.pixmap.draw_pixmap(
+            px_x,
+            px_y,
+            sub.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        self.stroke_rounded_rect(r, 1.5, 0.8, Color::from_rgba8(0, 0, 0, 120));
+    }
+
+    pub fn measure_text(&self, fonts: &Fonts, bold: bool, size: f32, text: &str) -> f32 {
+        let Some(font) = fonts.pick(bold) else {
+            return text.len() as f32 * size * 0.5;
+        };
+        let px_scale = PxScale::from(size * self.scale);
+        let scaled = font.as_scaled(px_scale);
+        let mut cursor = 0.0_f32;
+        let mut prev = None;
+        for ch in text.chars() {
+            let id = font.glyph_id(ch);
+            if let Some(p) = prev {
+                cursor += scaled.kern(p, id);
+            }
+            cursor += scaled.h_advance(id);
+            prev = Some(id);
+        }
+        cursor / self.scale
+    }
+
+    pub fn draw_text_left(
+        &mut self,
+        fonts: &Fonts,
+        bold: bool,
+        size: f32,
+        x: f32,
+        cy: f32,
+        text: &str,
+        rgb: (u8, u8, u8),
+    ) {
+        self.draw_text_aligned(fonts, bold, size, x, cy, text, rgb, 0.0);
+    }
+
+    pub fn draw_text_centered(
+        &mut self,
+        fonts: &Fonts,
+        bold: bool,
+        size: f32,
+        cx: f32,
+        cy: f32,
+        text: &str,
+        rgb: (u8, u8, u8),
+    ) {
+        self.draw_text_aligned(fonts, bold, size, cx, cy, text, rgb, 0.5);
+    }
+
+    fn draw_text_aligned(
+        &mut self,
+        fonts: &Fonts,
+        bold: bool,
+        size: f32,
+        anchor_x: f32,
+        cy: f32,
+        text: &str,
+        rgb: (u8, u8, u8),
+        align: f32,
+    ) {
+        let Some(font) = fonts.pick(bold) else {
+            return;
+        };
+        let px_scale = PxScale::from(size * self.scale);
+        let scaled = font.as_scaled(px_scale);
+
+        let mut cursor = 0.0_f32;
+        let mut prev = None;
+        let mut glyphs = Vec::with_capacity(text.len());
+        for ch in text.chars() {
+            let id = font.glyph_id(ch);
+            if let Some(p) = prev {
+                cursor += scaled.kern(p, id);
+            }
+            glyphs.push(id.with_scale_and_position(px_scale, ab_glyph::point(cursor, 0.0)));
+            cursor += scaled.h_advance(id);
+            prev = Some(id);
+        }
+
+        let start_x = (anchor_x * self.scale - cursor * align).round();
+        let baseline_y = (cy * self.scale + (scaled.ascent() + scaled.descent()) * 0.5).round();
+        let (r, g, b) = rgb;
+
+        for mut g_item in glyphs {
+            g_item.position.x = (start_x + g_item.position.x).round();
+            g_item.position.y = baseline_y;
+            if let Some(outlined) = font.outline_glyph(g_item) {
+                let bb = outlined.px_bounds();
+                let ox = bb.min.x.floor() as i32;
+                let oy = bb.min.y.floor() as i32;
+                outlined.draw(|gx, gy, cov| {
+                    blend_pixel(&mut self.pixmap, ox + gx as i32, oy + gy as i32, r, g, b, cov);
+                });
+            }
+        }
+    }
+}
+
+fn blend_pixel(pixmap: &mut Pixmap, px: i32, py: i32, r: u8, g: u8, b: u8, coverage: f32) {
+    if px < 0 || py < 0 || px >= pixmap.width() as i32 || py >= pixmap.height() as i32 {
+        return;
+    }
+    let cov = coverage.clamp(0.0, 1.0);
+    if cov <= 0.002 {
+        return;
+    }
+    let sa = cov.powf(0.72);
+
+    let idx = ((py as u32 * pixmap.width() + px as u32) * 4) as usize;
+    let data = pixmap.data_mut();
+    let inv = 1.0 - sa;
+
+    let dr = data[idx] as f32;
+    let dg = data[idx + 1] as f32;
+    let db = data[idx + 2] as f32;
+
+    data[idx] = (r as f32 * sa + dr * inv).round().min(255.0) as u8;
+    data[idx + 1] = (g as f32 * sa + dg * inv).round().min(255.0) as u8;
+    data[idx + 2] = (b as f32 * sa + db * inv).round().min(255.0) as u8;
+    data[idx + 3] = 255;
+}
+
+fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let k = 0.552_284_8 * r;
+    let x2 = x + w;
+    let y2 = y + h;
+
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x2 - r, y);
+    pb.cubic_to(x2 - r + k, y, x2, y + r - k, x2, y + r);
+    pb.line_to(x2, y2 - r);
+    pb.cubic_to(x2, y2 - r + k, x2 - r + k, y2, x2 - r, y2);
+    pb.line_to(x + r, y2);
+    pb.cubic_to(x + r - k, y2, x, y2 - r + k, x, y2 - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
