@@ -63,6 +63,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_DPICHANGED: u32 = 0x02E0;
 const WM_APP_REPAINT: u32 = 0x8020;
 const TARGET_TIMER_ID: usize = 2;
+const STARTUP_TRIM_TIMER_ID: usize = 3;
 
 const TME_LEAVE: u32 = 0x0000_0002;
 const HTCLIENT: isize = 1;
@@ -1413,6 +1414,11 @@ unsafe extern "system" fn main_wnd_proc(
                 return 0;
             }
         }
+        WM_TIMER if wparam == STARTUP_TRIM_TIMER_ID => {
+            KillTimer(hwnd, STARTUP_TRIM_TIMER_ID);
+            trim_working_set();
+            return 0;
+        }
         WM_TIMER if wparam == TARGET_TIMER_ID => {
             let mut need_repaint = false;
             UI_STATE.with(|cell| {
@@ -1780,6 +1786,7 @@ pub fn run_window(
 
         ShowWindow(hwnd, SW_SHOW);
         invalidate(hwnd);
+        SetTimer(hwnd, STARTUP_TRIM_TIMER_ID, 500, null());
 
         let mut msg = MSG {
             hwnd: null_mut(),
