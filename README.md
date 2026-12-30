@@ -1,6 +1,6 @@
 # Autoclicker
 
-A lightweight, native Windows autoclicker written in Rust with a custom Win32 + `tiny-skia` UI — **~1.2 MB standalone executable**, **~1.7–3.5 MB RAM**, zero OpenGL/Electron overhead, and zero idle CPU wakeups.
+A lightweight, native Windows autoclicker written in Rust with a custom Win32 + `tiny-skia` UI -> **~1.2 MB standalone executable**, **~1.7–3.5 MB RAM**, zero OpenGL/Electron overhead, and zero idle CPU wakeups.
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square)
 ![Language](https://img.shields.io/badge/written%20in-Rust-DEA584?style=flat-square)

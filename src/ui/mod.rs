@@ -1214,6 +1214,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_SHOWWINDOW => {
             if wparam != 0 {
                 invalidate(hwnd);
+                SetTimer(hwnd, STARTUP_TRIM_TIMER_ID, 250, null());
             }
         }
         WM_DPICHANGED => {
