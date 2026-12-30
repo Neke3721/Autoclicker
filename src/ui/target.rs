@@ -116,8 +116,7 @@ impl WindowState {
         let panel_y = pad;
         let panel_h = self.logical_h - pad * 2.0;
         let panel_r = Rect::new(panel_x, panel_y, panel_w, panel_h);
-        self.canvas
-            .rounded_box(panel_r, 9.0, p.card, 1.0, p.border);
+        self.canvas.rounded_box(panel_r, 9.0, p.card, 1.0, p.border);
 
         let pcx = panel_r.x + 12.0;
         let pcw = panel_r.w - 24.0;
@@ -202,12 +201,8 @@ impl WindowState {
                     1.4,
                     rgba(255, 255, 255, alpha),
                 );
-                self.canvas.fill_circle(
-                    tcx + hx,
-                    tcy + hy,
-                    2.0,
-                    rgba(255, 255, 255, alpha),
-                );
+                self.canvas
+                    .fill_circle(tcx + hx, tcy + hy, 2.0, rgba(255, 255, 255, alpha));
             }
         }
 

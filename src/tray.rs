@@ -25,6 +25,7 @@ const LR_DEFAULTCOLOR: u32 = 0x0000;
 const IDI_APPLICATION: *const u16 = 32512 as *const u16;
 
 const MF_STRING: u32 = 0x0000_0000;
+const MF_CHECKED: u32 = 0x0000_0008;
 const MF_SEPARATOR: u32 = 0x0000_0800;
 const TPM_LEFTALIGN: u32 = 0x0000;
 const TPM_RIGHTBUTTON: u32 = 0x0002;
@@ -37,6 +38,8 @@ const SW_SHOW: i32 = 5;
 const CMD_SHOW: usize = 1001;
 const CMD_TOGGLE: usize = 1002;
 const CMD_EXIT: usize = 1003;
+const CMD_PROFILE_0: usize = 1010;
+const CMD_PROFILE_2: usize = 1012;
 
 type WndProc =
     unsafe extern "system" fn(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
@@ -164,6 +167,8 @@ extern "system" {
 struct TrayCallbacks {
     on_toggle: Box<dyn Fn() + Send + Sync>,
     on_exit: Box<dyn Fn() + Send + Sync>,
+    get_profiles: Box<dyn Fn() -> (u8, [String; 3]) + Send + Sync>,
+    on_select_profile: Box<dyn Fn(u8) + Send + Sync>,
 }
 
 static TRAY_CALLBACKS: OnceLock<TrayCallbacks> = OnceLock::new();
@@ -233,6 +238,19 @@ unsafe extern "system" fn tray_wnd_proc(
                     let s_exit = wide(t_exit);
                     AppendMenuW(menu, MF_STRING, CMD_SHOW, s_show.as_ptr());
                     AppendMenuW(menu, MF_STRING, CMD_TOGGLE, s_toggle.as_ptr());
+                    if let Some(cb) = TRAY_CALLBACKS.get() {
+                        let (active_idx, names) = (cb.get_profiles)();
+                        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                        for (i, name) in names.iter().enumerate() {
+                            let flags = if active_idx as usize == i {
+                                MF_STRING | MF_CHECKED
+                            } else {
+                                MF_STRING
+                            };
+                            let label = wide(name);
+                            AppendMenuW(menu, flags, CMD_PROFILE_0 + i, label.as_ptr());
+                        }
+                    }
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                     AppendMenuW(menu, MF_STRING, CMD_EXIT, s_exit.as_ptr());
 
@@ -269,6 +287,13 @@ unsafe extern "system" fn tray_wnd_proc(
                 }
                 return 0;
             }
+            CMD_PROFILE_0..=CMD_PROFILE_2 => {
+                let idx = (cmd - CMD_PROFILE_0) as u8;
+                if let Some(cb) = TRAY_CALLBACKS.get() {
+                    (cb.on_select_profile)(idx);
+                }
+                return 0;
+            }
             CMD_EXIT => {
                 remove_tray_icon(hwnd);
                 if let Some(cb) = TRAY_CALLBACKS.get() {
@@ -289,15 +314,25 @@ pub struct TrayHandle {
 }
 
 impl TrayHandle {
-    pub fn spawn<F1, F2>(initial_lang: Language, on_toggle: F1, on_exit: F2) -> Self
+    pub fn spawn<F1, F2, F3, F4>(
+        initial_lang: Language,
+        on_toggle: F1,
+        on_exit: F2,
+        get_profiles: F3,
+        on_select_profile: F4,
+    ) -> Self
     where
         F1: Fn() + Send + Sync + 'static,
         F2: Fn() + Send + Sync + 'static,
+        F3: Fn() -> (u8, [String; 3]) + Send + Sync + 'static,
+        F4: Fn(u8) + Send + Sync + 'static,
     {
         TRAY_LANG.store(initial_lang.to_u8(), Ordering::Relaxed);
         let _ = TRAY_CALLBACKS.set(TrayCallbacks {
             on_toggle: Box::new(on_toggle),
             on_exit: Box::new(on_exit),
+            get_profiles: Box::new(get_profiles),
+            on_select_profile: Box::new(on_select_profile),
         });
 
         let hwnd_arc = Arc::new(AtomicUsize::new(0));

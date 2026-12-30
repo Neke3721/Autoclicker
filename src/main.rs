@@ -8,9 +8,10 @@ mod tray;
 mod ui;
 
 use config::AppConfig;
-use engine::{run_clicker_worker, run_input_listener, SharedState};
+use engine::{run_clicker_worker, run_input_listener, RecordingMode, SharedState};
 use overlay::OverlayHandle;
 use std::ffi::c_void;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 use tray::TrayHandle;
@@ -67,6 +68,10 @@ fn main() {
     let tray_overlay = overlay.clone();
     let tray_ui = ui_handle.clone();
     let tray_exit_overlay = overlay.clone();
+    let tray_profiles_shared = Arc::clone(&shared);
+    let tray_select_shared = Arc::clone(&shared);
+    let tray_select_overlay = overlay.clone();
+    let tray_select_ui = ui_handle.clone();
     let tray = TrayHandle::spawn(
         initial_lang,
         move || {
@@ -74,6 +79,40 @@ fn main() {
         },
         move || {
             tray_exit_overlay.set_visible(false);
+        },
+        move || {
+            let cfg = tray_profiles_shared.config.lock().unwrap();
+            (
+                cfg.active_profile,
+                [
+                    cfg.profile_display_name(0),
+                    cfg.profile_display_name(1),
+                    cfg.profile_display_name(2),
+                ],
+            )
+        },
+        move |idx| {
+            let changed = {
+                let cfg = tray_select_shared.config.lock().unwrap();
+                cfg.active_profile != idx
+            };
+            if changed {
+                if tray_select_shared.clicking.load(Ordering::Acquire) {
+                    tray_select_shared.set_clicking(false, &tray_select_overlay, &tray_select_ui);
+                }
+                tray_select_shared.set_recording_mode(RecordingMode::None);
+                tray_select_shared
+                    .picking_point
+                    .store(false, Ordering::Release);
+                *tray_select_shared.recording_hint.lock().unwrap() = None;
+                {
+                    let mut cfg = tray_select_shared.config.lock().unwrap();
+                    cfg.switch_profile(idx);
+                    cfg.save();
+                }
+                tray_select_shared.wake_listener();
+                tray_select_ui.request_repaint();
+            }
         },
     );
 

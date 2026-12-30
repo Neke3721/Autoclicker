@@ -97,8 +97,7 @@ impl WindowState {
         };
         self.canvas.rounded_box(box_r, 4.0, fill, 1.0, border);
         if checked {
-            self.canvas
-                .draw_checkmark(box_r, rgba(46, 204, 113, 255));
+            self.canvas.draw_checkmark(box_r, rgba(46, 204, 113, 255));
         }
         self.canvas.draw_text_left(
             &self.fonts,
@@ -163,7 +162,13 @@ impl WindowState {
         }
 
         let thumb_x = track_r.x + fill_w;
-        let thumb_r = if active { 6.8 } else if hov { 6.3 } else { 5.8 };
+        let thumb_r = if active {
+            6.8
+        } else if hov {
+            6.3
+        } else {
+            5.8
+        };
         self.canvas.fill_circle(
             thumb_x,
             cy,
@@ -187,7 +192,11 @@ impl WindowState {
         enabled: bool,
     ) {
         let p = palette(self.shared.config.lock().unwrap().theme);
-        let focused = self.focused_num.as_ref().map(|(fid, _)| *fid) == Some(id);
+        let focus_data = self
+            .focused_num
+            .as_ref()
+            .and_then(|(fid, buf, fresh)| (*fid == id).then(|| (buf.clone(), *fresh)));
+        let focused = focus_data.is_some();
         let hov = enabled && (self.hovered == Some(id) || focused);
         let fill = if !enabled {
             p.num_disabled_bg
@@ -201,41 +210,60 @@ impl WindowState {
         let border = if !enabled {
             p.num_disabled_bd
         } else if focused {
-            rgba(105, 118, 148, 255)
+            p.accent
         } else if hov {
             p.sel_border
         } else {
             p.num_border
         };
 
-        self.canvas.rounded_box(r, 7.5, fill, 1.0, border);
-        let txt = if let Some((fid, ref buf)) = self.focused_num {
-            if fid == id {
-                format!("{}|", buf)
-            } else if suffix.is_empty() {
+        self.canvas
+            .rounded_box(r, 7.5, fill, if focused { 1.5 } else { 1.0 }, border);
+
+        if let Some((buf, fresh)) = focus_data {
+            let tw = self.canvas.measure_text(&self.fonts, false, 17.0, &buf);
+            if fresh && !buf.is_empty() {
+                let sel_w = (tw + 8.0).min(r.w - 8.0);
+                self.canvas.fill_rounded_rect(
+                    Rect::new(r.cx() - sel_w * 0.5, r.y + 3.5, sel_w, r.h - 7.0),
+                    3.5,
+                    rgba(46, 204, 113, 110),
+                );
+            }
+            if !buf.is_empty() {
+                self.canvas.draw_text_centered(
+                    &self.fonts,
+                    false,
+                    17.0,
+                    r.cx(),
+                    r.cy(),
+                    &buf,
+                    if fresh { (255, 255, 255) } else { RGB_TEXT },
+                );
+            }
+            if !fresh {
+                let caret_x = (r.cx() + tw * 0.5 + 2.0).min(r.right() - 5.0);
+                self.canvas
+                    .draw_line(caret_x, r.y + 5.0, caret_x, r.y + r.h - 5.0, 1.5, p.accent);
+            }
+        } else {
+            let txt = if suffix.is_empty() {
                 val.to_string()
             } else if suffix == "%" {
                 format!("{}%", val)
             } else {
                 format!("{} {}", val, suffix)
-            }
-        } else if suffix.is_empty() {
-            val.to_string()
-        } else if suffix == "%" {
-            format!("{}%", val)
-        } else {
-            format!("{} {}", val, suffix)
-        };
-
-        self.canvas.draw_text_centered(
-            &self.fonts,
-            false,
-            17.0,
-            r.cx(),
-            r.cy(),
-            &txt,
-            if enabled { RGB_TEXT } else { RGB_MUTED },
-        );
+            };
+            self.canvas.draw_text_centered(
+                &self.fonts,
+                false,
+                17.0,
+                r.cx(),
+                r.cy(),
+                &txt,
+                if enabled { RGB_TEXT } else { RGB_MUTED },
+            );
+        }
 
         if enabled {
             self.hitboxes.push((id, r));

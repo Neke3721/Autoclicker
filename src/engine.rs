@@ -126,7 +126,11 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentThreadId() -> u32;
-    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+    fn OpenProcess(
+        dw_desired_access: u32,
+        b_inherit_handle: i32,
+        dw_process_id: u32,
+    ) -> *mut c_void;
     fn QueryFullProcessImageNameW(
         h_process: *mut c_void,
         dw_flags: u32,
@@ -402,18 +406,16 @@ fn spawn_audio_thread() -> mpsc::Sender<AudioCmd> {
                 AudioCmd::Warmup => {
                     if hwo.is_null() {
                         unsafe {
-                            if waveOutOpen(
-                                &mut hwo,
-                                WAVE_MAPPER,
-                                &fmt,
-                                0,
-                                0,
-                                CALLBACK_NULL,
-                            ) == 0
+                            if waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) == 0
                                 && !hwo.is_null()
                             {
-                                if !play_wave_buffer(hwo, &pcm_warmup_cold, &rx, &mut pending, false)
-                                {
+                                if !play_wave_buffer(
+                                    hwo,
+                                    &pcm_warmup_cold,
+                                    &rx,
+                                    &mut pending,
+                                    false,
+                                ) {
                                     waveOutReset(hwo);
                                     waveOutClose(hwo);
                                     hwo = null_mut();
@@ -433,14 +435,8 @@ fn spawn_audio_thread() -> mpsc::Sender<AudioCmd> {
                         let mut freshly_opened = false;
                         if hwo.is_null() {
                             unsafe {
-                                if waveOutOpen(
-                                    &mut hwo,
-                                    WAVE_MAPPER,
-                                    &fmt,
-                                    0,
-                                    0,
-                                    CALLBACK_NULL,
-                                ) != 0
+                                if waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL)
+                                    != 0
                                     || hwo.is_null()
                                 {
                                     hwo = null_mut();
@@ -597,7 +593,10 @@ unsafe extern "system" fn enum_windows_cb(hwnd: *mut c_void, l_param: isize) -> 
 pub fn list_open_windows() -> Vec<OpenWindowInfo> {
     let mut list: Vec<OpenWindowInfo> = Vec::new();
     unsafe {
-        EnumWindows(enum_windows_cb, &mut list as *mut Vec<OpenWindowInfo> as isize);
+        EnumWindows(
+            enum_windows_cb,
+            &mut list as *mut Vec<OpenWindowInfo> as isize,
+        );
     }
     list.sort_by_key(|w| {
         if !w.process.is_empty() {
@@ -675,10 +674,7 @@ fn send_mouse_flag(dw_flags: u32) {
 }
 
 fn is_extended_vk(vk: u32) -> bool {
-    matches!(
-        vk,
-        0x21..=0x28 | 0x2D | 0x2E | 0x6F | 0x90 | 0xA3 | 0xA5
-    )
+    matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x6F | 0x90 | 0xA3 | 0xA5)
 }
 
 fn send_key_event(vk: u32, key_up: bool) {
@@ -755,19 +751,23 @@ impl FastRng {
 fn is_bindable_vk(vk: u32, allow_mouse: bool) -> bool {
     match vk {
         VK_RBUTTON | VK_MBUTTON | VK_XBUTTON1 | VK_XBUTTON2 => allow_mouse,
-        VK_SHIFT
-        | VK_CONTROL
-        | VK_MENU
-        | VK_LWIN
-        | VK_RWIN
-        | 0xA0
-        | 0xA1
-        | 0xA2
-        | 0xA3
-        | 0xA4
+        VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4
         | 0xA5 => false,
-        0x08 | 0x09 | 0x0D | 0x13 | 0x14 | 0x1B | 0x20..=0x2E | 0x30..=0x39 | 0x41..=0x5A
-        | 0x60..=0x87 | 0x90 | 0x91 | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2 => true,
+        0x08
+        | 0x09
+        | 0x0D
+        | 0x13
+        | 0x14
+        | 0x1B
+        | 0x20..=0x2E
+        | 0x30..=0x39
+        | 0x41..=0x5A
+        | 0x60..=0x87
+        | 0x90
+        | 0x91
+        | 0xBA..=0xC0
+        | 0xDB..=0xDF
+        | 0xE2 => true,
         _ => false,
     }
 }
@@ -1363,13 +1363,11 @@ pub fn run_input_listener(
         let mut exit_fired = false;
 
         if can_block_idle {
-            if unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
-                if msg.message == WM_HOTKEY {
-                    if msg.w_param == HOTKEY_ID as usize {
-                        start_fired = true;
-                    } else if msg.w_param == EXIT_HOTKEY_ID as usize {
-                        exit_fired = true;
-                    }
+            if unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 && msg.message == WM_HOTKEY {
+                if msg.w_param == HOTKEY_ID as usize {
+                    start_fired = true;
+                } else if msg.w_param == EXIT_HOTKEY_ID as usize {
+                    exit_fired = true;
                 }
             }
             while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
@@ -1416,8 +1414,7 @@ pub fn run_input_listener(
 
         let same_mouse_btn = matches!(
             (hotkey.trigger, click_button),
-            (Trigger::MouseRight, ClickButton::Right)
-                | (Trigger::MouseMiddle, ClickButton::Middle)
+            (Trigger::MouseRight, ClickButton::Right) | (Trigger::MouseMiddle, ClickButton::Middle)
         );
         if same_mouse_btn && shared.simulating_click.load(Ordering::Acquire) {
             thread::sleep(Duration::from_millis(5));

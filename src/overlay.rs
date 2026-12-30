@@ -1,5 +1,6 @@
 use crate::config::{Language, OverlayPosition, Theme};
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+use crate::gfx::load_overlay_bold_font;
+use ab_glyph::{Font, PxScale, ScaleFont};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -277,9 +278,10 @@ unsafe fn compute_overlay_pos(
         OverlayPosition::LeftCenter => (margin_x, (screen_h - height) / 2),
         OverlayPosition::TopRight => (screen_w - width - margin_x, margin_top),
         OverlayPosition::TopLeft => (margin_x, margin_top),
-        OverlayPosition::BottomRight => {
-            (screen_w - width - margin_x, screen_h - height - margin_bottom)
-        }
+        OverlayPosition::BottomRight => (
+            screen_w - width - margin_x,
+            screen_h - height - margin_bottom,
+        ),
         OverlayPosition::BottomLeft => (margin_x, screen_h - height - margin_bottom),
     }
 }
@@ -302,22 +304,6 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia
     pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
     pb.close();
     pb.finish()
-}
-
-fn load_system_bold_font() -> Option<FontVec> {
-    let candidates = [
-        r"C:\Windows\Fonts\segoeuib.ttf",
-        r"C:\Windows\Fonts\arialbd.ttf",
-        r"C:\Windows\Fonts\segoeui.ttf",
-    ];
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(font) = FontVec::try_from_vec(bytes) {
-                return Some(font);
-            }
-        }
-    }
-    None
 }
 
 fn blend_text_pixel(pixmap: &mut Pixmap, px: i32, py: i32, r: u8, g: u8, b: u8, coverage: f32) {
@@ -355,7 +341,7 @@ fn render_overlay_bgra(
     paused: bool,
 ) -> (u32, u32, Vec<u8>) {
     let text = overlay_text(lang, paused);
-    let font = load_system_bold_font();
+    let font = load_overlay_bold_font();
     let px_scale = PxScale::from(16.0 * scale);
     let height = (36.0 * scale).round() as u32;
 
@@ -411,8 +397,7 @@ fn render_overlay_bgra(
     let inset = 1.0 * scale;
     let radius = 12.0 * scale;
 
-    if let Some(bg_path) =
-        rounded_rect_path(inset, inset, w - inset * 2.0, h - inset * 2.0, radius)
+    if let Some(bg_path) = rounded_rect_path(inset, inset, w - inset * 2.0, h - inset * 2.0, radius)
     {
         let (bg_col, border_col) = match theme {
             Theme::Oled => (
@@ -429,7 +414,13 @@ fn render_overlay_bgra(
             ..Default::default()
         };
         paint.set_color(bg_col);
-        pixmap.fill_path(&bg_path, &paint, FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &bg_path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
 
         let mut border_paint = Paint {
             anti_alias: true,
@@ -440,7 +431,13 @@ fn render_overlay_bgra(
             width: 1.5 * scale,
             ..Default::default()
         };
-        pixmap.stroke_path(&bg_path, &border_paint, &stroke, Transform::identity(), None);
+        pixmap.stroke_path(
+            &bg_path,
+            &border_paint,
+            &stroke,
+            Transform::identity(),
+            None,
+        );
     }
 
     let dot_cy = h * 0.5;
@@ -461,7 +458,13 @@ fn render_overlay_bgra(
                 ..Default::default()
             };
             paint.set_color(color);
-            pixmap.fill_path(&circle, &paint, FillRule::Winding, Transform::identity(), None);
+            pixmap.fill_path(
+                &circle,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -475,22 +478,14 @@ fn render_overlay_bgra(
                 let ox = bb.min.x.floor() as i32;
                 let oy = bb.min.y.floor() as i32;
                 outlined.draw(|gx, gy, cov| {
-                    blend_text_pixel(
-                        &mut pixmap,
-                        ox + gx as i32,
-                        oy + gy as i32,
-                        tr,
-                        tg,
-                        tb,
-                        cov,
-                    );
+                    blend_text_pixel(&mut pixmap, ox + gx as i32, oy + gy as i32, tr, tg, tb, cov);
                 });
             }
         }
     }
 
     let mut bgra = pixmap.take();
-    for chunk in bgra.chunks_exact_mut(4) {
+    for chunk in bgra.as_chunks_mut::<4>().0 {
         chunk.swap(0, 2);
     }
     (width, height, bgra)
@@ -556,15 +551,7 @@ unsafe fn upload_overlay_surface(
         };
 
         UpdateLayeredWindow(
-            hwnd,
-            screen_dc,
-            &pt_dst,
-            &size,
-            mem_dc,
-            &pt_src,
-            0,
-            &blend,
-            ULW_ALPHA,
+            hwnd, screen_dc, &pt_dst, &size, mem_dc, &pt_src, 0, &blend, ULW_ALPHA,
         );
 
         SelectObject(mem_dc, old_obj);
@@ -638,7 +625,13 @@ unsafe extern "system" fn overlay_wnd_proc(
             let (scale, pos, theme, paused, alpha) = ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
                 st.language = lang;
-                (st.scale, st.position, st.theme, st.paused, st.current_alpha as u8)
+                (
+                    st.scale,
+                    st.position,
+                    st.theme,
+                    st.paused,
+                    st.current_alpha as u8,
+                )
             });
             let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, theme, paused, alpha);
             ANIM_STATE.with(|cell| {
@@ -653,7 +646,13 @@ unsafe extern "system" fn overlay_wnd_proc(
             let (scale, pos, lang, paused, alpha) = ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
                 st.theme = theme;
-                (st.scale, st.position, st.language, st.paused, st.current_alpha as u8)
+                (
+                    st.scale,
+                    st.position,
+                    st.language,
+                    st.paused,
+                    st.current_alpha as u8,
+                )
             });
             let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, theme, paused, alpha);
             ANIM_STATE.with(|cell| {
@@ -671,7 +670,13 @@ unsafe extern "system" fn overlay_wnd_proc(
                     None
                 } else {
                     st.paused = paused;
-                    Some((st.scale, st.position, st.language, st.theme, st.current_alpha as u8))
+                    Some((
+                        st.scale,
+                        st.position,
+                        st.language,
+                        st.theme,
+                        st.current_alpha as u8,
+                    ))
                 }
             });
             if let Some((scale, pos, lang, theme, alpha)) = changed {
@@ -801,11 +806,7 @@ impl OverlayHandle {
                 0,
                 0,
                 0,
-                SWP_NOMOVE
-                    | SWP_NOSIZE
-                    | SWP_NOACTIVATE
-                    | SWP_NOOWNERZORDER
-                    | SWP_SHOWWINDOW,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
             );
 
             hwnd_for_thread.store(hwnd as usize, Ordering::Release);

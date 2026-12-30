@@ -17,7 +17,7 @@ A lightweight, native Windows autoclicker written in Rust with a custom Win32 + 
 - **High-Precision Timing** — Up to 50 CPS with dynamic `timeBeginPeriod(1)` + hybrid sleep/spin-wait (active only while clicking), optional random CPS range, and realistic randomized press-hold duration (`15–40 ms`).
 - **Mouse & Keyboard Auto-Presser** — Supports LMB, RMB, MMB, or any keyboard key, with Single and Double click modes.
 - **Flexible Activation** — Custom keyboard or mouse hotkeys (`Ctrl` / `Alt` / `Shift` combinations supported), **Toggle** or **Hold** mode, and an editable/disableable exit hotkey.
-- **3 Custom Profiles** — Switch between 3 independent presets with one click; **right-click** any profile slot to rename it inline.
+- **3 Custom Profiles** — Switch between 3 independent presets with one click (from the app or directly from the system tray menu); **right-click** any profile slot to rename it inline.
 - **Process Window Lock** — Pick any open app from the dropdown and lock clicking to its `.exe` process. Automatically pauses when switching windows and resumes when returning.
 - **Click Position & Auto-Stop** — Click at the current cursor position or at a fixed `(X, Y)` screen point (with quick point picker), and optionally auto-stop after `N` clicks or `X` seconds.
 - **Smooth Status Overlay & Audio Chime** — Anti-aliased layered Win32 overlay (`ACTIVATED` / `PAUSED`) with smooth fade-in/out, 6 screen positions, opacity control, and optional clean two-tone `waveOut` audio feedback.

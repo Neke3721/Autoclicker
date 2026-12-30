@@ -417,7 +417,7 @@ pub(super) struct WindowState {
     pub open_windows: Vec<OpenWindowInfo>,
     pub active_slider: Option<(ControlId, Rect)>,
     drag_num: Option<(ControlId, f32, i32, bool)>,
-    pub focused_num: Option<(ControlId, String)>,
+    pub focused_num: Option<(ControlId, String, bool)>,
     editing_profile: Option<(u8, String, bool)>,
     pub hitboxes: Vec<(ControlId, Rect)>,
     pub popup_hitboxes: Vec<(ControlId, Rect)>,
@@ -430,7 +430,6 @@ thread_local! {
 impl WindowState {
     fn release_render_resources(&mut self) {
         self.canvas = Canvas::new(1, 1, self.scale);
-        self.fonts = Fonts::empty();
         self.logical_w = 0.0;
         self.logical_h = 0.0;
         self.hovered = None;
@@ -480,7 +479,8 @@ impl WindowState {
         {
             return;
         }
-        let shrunk = self.logical_w > 0.0 && (desired_w < self.logical_w || desired_h < self.logical_h);
+        let shrunk =
+            self.logical_w > 0.0 && (desired_w < self.logical_w || desired_h < self.logical_h);
         self.logical_w = desired_w;
         self.logical_h = desired_h;
         let client_w = (desired_w * self.scale).round() as i32;
@@ -608,7 +608,7 @@ impl WindowState {
     }
 
     fn commit_focused_num(&mut self, hwnd: *mut c_void) {
-        if let Some((id, text)) = self.focused_num.take() {
+        if let Some((id, text, _)) = self.focused_num.take() {
             if let Ok(val) = text.trim().parse::<i32>() {
                 let old_cfg = self.shared.config.lock().unwrap().clone();
                 let mut new_cfg = old_cfg.clone();
@@ -673,10 +673,6 @@ impl WindowState {
     }
 
     fn render(&mut self, hwnd: *mut c_void) {
-        if !self.fonts.is_loaded() {
-            self.fonts = Fonts::load();
-        }
-
         let cfg = self.shared.config.lock().unwrap().clone();
         let is_clicking = self.shared.clicking.load(Ordering::Acquire);
         let is_paused = is_clicking && self.shared.lock_paused.load(Ordering::Acquire);
@@ -709,7 +705,9 @@ impl WindowState {
         } else {
             s.status_off
         };
-        let status_tw = self.canvas.measure_text(&self.fonts, true, 15.5, status_txt);
+        let status_tw = self
+            .canvas
+            .measure_text(&self.fonts, true, 15.5, status_txt);
         let pill_w = 12.0 + 8.0 + 7.0 + status_tw + 12.0;
         let pill_r = Rect::new(pad, y + 1.0, pill_w, 28.0);
         let (pill_bg, pill_bd, dot_c, txt_c) = if is_paused {
@@ -947,7 +945,7 @@ impl WindowState {
         let w = self.canvas.pixmap.width();
         let h = self.canvas.pixmap.height();
         let data = self.canvas.pixmap.data_mut();
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
             px[3] = 255;
         }
@@ -1255,7 +1253,8 @@ unsafe extern "system" fn main_wnd_proc(
                     );
                     st.logical_w = w;
                     st.logical_h = h;
-                    st.canvas = Canvas::new(client_w.max(1) as u32, client_h.max(1) as u32, new_scale);
+                    st.canvas =
+                        Canvas::new(client_w.max(1) as u32, client_h.max(1) as u32, new_scale);
                 }
             });
             invalidate(hwnd);
@@ -1385,12 +1384,8 @@ unsafe extern "system" fn main_wnd_proc(
                         st.commit_focused_num(hwnd);
                         if st.editing_profile.as_ref().map(|(e, _, _)| *e) != Some(idx) {
                             st.commit_editing_profile(hwnd);
-                            let cur_name = st
-                                .shared
-                                .config
-                                .lock()
-                                .unwrap()
-                                .profile_display_name(idx);
+                            let cur_name =
+                                st.shared.config.lock().unwrap().profile_display_name(idx);
                             st.editing_profile = Some((idx, cur_name, true));
                         }
                         handled = true;
@@ -1449,7 +1444,7 @@ unsafe extern "system" fn main_wnd_proc(
                     if let Some((nid, _, start_val, dragged)) = st.drag_num.take() {
                         ReleaseCapture();
                         if !dragged {
-                            st.focused_num = Some((nid, start_val.to_string()));
+                            st.focused_num = Some((nid, start_val.to_string(), true));
                         }
                         need_repaint = true;
                     }
@@ -1493,9 +1488,8 @@ unsafe extern "system" fn main_wnd_proc(
                                 }
                             }
                             ControlId::SliderOpacity => {
-                                let pct =
-                                    ((cfg.overlay_opacity * 100.0).round() as i32 + dir * 5)
-                                        .clamp(25, 100);
+                                let pct = ((cfg.overlay_opacity * 100.0).round() as i32 + dir * 5)
+                                    .clamp(25, 100);
                                 cfg.overlay_opacity = pct as f32 / 100.0;
                             }
                             id if id.is_numeric() => {
@@ -1557,8 +1551,13 @@ unsafe extern "system" fn main_wnd_proc(
                                 handled = true;
                             }
                             VK_BACK => {
-                                if let Some((_, ref mut buf)) = st.focused_num {
-                                    buf.pop();
+                                if let Some((_, ref mut buf, ref mut fresh)) = st.focused_num {
+                                    if *fresh {
+                                        buf.clear();
+                                        *fresh = false;
+                                    } else {
+                                        buf.pop();
+                                    }
                                 }
                                 handled = true;
                             }
@@ -1593,15 +1592,20 @@ unsafe extern "system" fn main_wnd_proc(
                                 }
                             }
                         }
-                    } else if let Some((fid, ref mut buf)) = st.focused_num {
+                    } else if let Some((fid, ref mut buf, ref mut fresh)) = st.focused_num {
                         if let Some(ch) = char::from_u32(wparam as u32) {
                             let allow_minus =
                                 matches!(fid, ControlId::NumFixedX | ControlId::NumFixedY)
-                                    && buf.is_empty();
-                            if (ch.is_ascii_digit() || (ch == '-' && allow_minus)) && buf.len() < 7
-                            {
-                                buf.push(ch);
-                                handled = true;
+                                    && (buf.is_empty() || *fresh);
+                            if ch.is_ascii_digit() || (ch == '-' && allow_minus) {
+                                if *fresh {
+                                    buf.clear();
+                                    *fresh = false;
+                                }
+                                if buf.len() < 7 {
+                                    buf.push(ch);
+                                    handled = true;
+                                }
                             }
                         }
                     }
@@ -1613,7 +1617,7 @@ unsafe extern "system" fn main_wnd_proc(
             }
         }
         WM_SETCURSOR => {
-            if (lparam & 0xFFFF) as isize == HTCLIENT {
+            if (lparam & 0xFFFF) == HTCLIENT {
                 let cursor_id = UI_STATE.with(|cell| {
                     cell.borrow()
                         .as_ref()
@@ -1685,8 +1689,22 @@ pub fn run_window(
         let class_name = wide("AutoclickerMainWindowClass");
         let title = wide("Autoclicker");
 
-        let icon_big = LoadImageW(hinstance, 1 as *const u16, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
-        let icon_small = LoadImageW(hinstance, 1 as *const u16, IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+        let icon_big = LoadImageW(
+            hinstance,
+            1 as *const u16,
+            IMAGE_ICON,
+            32,
+            32,
+            LR_DEFAULTCOLOR,
+        );
+        let icon_small = LoadImageW(
+            hinstance,
+            1 as *const u16,
+            IMAGE_ICON,
+            16,
+            16,
+            LR_DEFAULTCOLOR,
+        );
 
         let wc = WNDCLASSEXW {
             cb_size: size_of::<WNDCLASSEXW>() as u32,

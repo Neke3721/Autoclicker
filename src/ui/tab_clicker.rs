@@ -40,8 +40,13 @@ impl WindowState {
         let cw = full_w - 24.0;
 
         let speed_h = if cfg.random_cps { 136.0 } else { 105.0 };
-        self.canvas
-            .rounded_box(Rect::new(pad, y, full_w, speed_h), 9.0, p.card, 1.0, p.border);
+        self.canvas.rounded_box(
+            Rect::new(pad, y, full_w, speed_h),
+            9.0,
+            p.card,
+            1.0,
+            p.border,
+        );
 
         let row1_cy = y + 19.0;
         self.canvas
@@ -146,7 +151,11 @@ impl WindowState {
 
         y += speed_h + 9.0;
 
-        let act_h = if recording_hint.is_some() { 160.0 } else { 142.0 };
+        let act_h = if recording_hint.is_some() {
+            160.0
+        } else {
+            142.0
+        };
         self.canvas
             .rounded_box(Rect::new(pad, y, full_w, act_h), 9.0, p.card, 1.0, p.border);
         self.canvas.draw_text_left(
@@ -323,8 +332,13 @@ impl WindowState {
 
         let is_keyboard = cfg.click_button == ClickButton::Keyboard;
         let click_h = if is_keyboard { 142.0 } else { 108.0 };
-        self.canvas
-            .rounded_box(Rect::new(pad, y, full_w, click_h), 9.0, p.card, 1.0, p.border);
+        self.canvas.rounded_box(
+            Rect::new(pad, y, full_w, click_h),
+            9.0,
+            p.card,
+            1.0,
+            p.border,
+        );
         self.canvas.draw_text_left(
             &self.fonts,
             true,

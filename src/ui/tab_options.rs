@@ -1,6 +1,4 @@
-use crate::config::{
-    AppConfig, AutoStopMode, ClickPositionMode, Language, OverlayPosition, Theme,
-};
+use crate::config::{AppConfig, AutoStopMode, ClickPositionMode, Language, OverlayPosition, Theme};
 use crate::gfx::Rect;
 use crate::ui::theme::{rgba, Palette, Strings, RGB_MUTED, RGB_TEXT, RGB_WARN};
 use crate::ui::{ControlId, WindowState};
@@ -225,8 +223,13 @@ impl WindowState {
         } else {
             72.0
         };
-        self.canvas
-            .rounded_box(Rect::new(pad, y, full_w, stop_h), 9.0, p.card, 1.0, p.border);
+        self.canvas.rounded_box(
+            Rect::new(pad, y, full_w, stop_h),
+            9.0,
+            p.card,
+            1.0,
+            p.border,
+        );
         self.canvas.draw_text_left(
             &self.fonts,
             true,
@@ -551,7 +554,11 @@ impl WindowState {
                     item_r.x + 9.0,
                     item_r.cy(),
                     &proc_display,
-                    if is_cur || is_hov { RGB_TEXT } else { (200, 206, 218) },
+                    if is_cur || is_hov {
+                        RGB_TEXT
+                    } else {
+                        (200, 206, 218)
+                    },
                 );
                 let proc_w = self
                     .canvas
@@ -579,7 +586,11 @@ impl WindowState {
                     item_r.x + 9.0,
                     item_r.cy(),
                     &display,
-                    if is_cur || is_hov { RGB_TEXT } else { RGB_MUTED },
+                    if is_cur || is_hov {
+                        RGB_TEXT
+                    } else {
+                        RGB_MUTED
+                    },
                 );
             }
             self.popup_hitboxes.push((cid, item_r));
@@ -616,7 +627,11 @@ impl WindowState {
                 item_r.x + 10.0,
                 item_r.cy(),
                 pos.label(cfg.language),
-                if is_cur || is_hov { RGB_TEXT } else { RGB_MUTED },
+                if is_cur || is_hov {
+                    RGB_TEXT
+                } else {
+                    RGB_MUTED
+                },
             );
             self.popup_hitboxes.push((cid, item_r));
         }

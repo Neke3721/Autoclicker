@@ -546,7 +546,11 @@ impl AppConfig {
     pub fn ensure_profiles(&mut self) {
         if self.profiles.len() != 3 {
             let current = self.snapshot_profile();
-            self.profiles = vec![current, ProfileConfig::preset_fast(), ProfileConfig::preset_afk()];
+            self.profiles = vec![
+                current,
+                ProfileConfig::preset_fast(),
+                ProfileConfig::preset_afk(),
+            ];
             self.active_profile = 0;
         }
         if self.active_profile > 2 {

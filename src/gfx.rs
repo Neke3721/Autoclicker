@@ -1,6 +1,51 @@
 use crate::config::{ClickButton, Language};
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
-use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use std::ffi::c_void;
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+};
+
+const GENERIC_READ: u32 = 0x8000_0000;
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+const OPEN_EXISTING: u32 = 3;
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+const PAGE_READONLY: u32 = 0x02;
+const FILE_MAP_READ: u32 = 0x0004;
+const INVALID_HANDLE_VALUE: *mut c_void = (-1_isize) as *mut c_void;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateFileW(
+        lp_file_name: *const u16,
+        dw_desired_access: u32,
+        dw_share_mode: u32,
+        lp_security_attributes: *const c_void,
+        dw_creation_disposition: u32,
+        dw_flags_and_attributes: u32,
+        h_template_file: *mut c_void,
+    ) -> *mut c_void;
+    fn GetFileSizeEx(h_file: *mut c_void, lp_file_size: *mut i64) -> i32;
+    fn CreateFileMappingW(
+        h_file: *mut c_void,
+        lp_file_mapping_attributes: *const c_void,
+        fl_protect: u32,
+        dw_maximum_size_high: u32,
+        dw_maximum_size_low: u32,
+        lp_name: *const u16,
+    ) -> *mut c_void;
+    fn MapViewOfFile(
+        h_file_mapping_object: *mut c_void,
+        dw_desired_access: u32,
+        dw_file_offset_high: u32,
+        dw_file_offset_low: u32,
+        dw_number_of_bytes_to_map: usize,
+    ) -> *mut c_void;
+    fn CloseHandle(h_object: *mut c_void) -> i32;
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Rect {
@@ -41,55 +86,104 @@ impl Rect {
     }
 }
 
+static FONT_REGULAR: OnceLock<Option<FontRef<'static>>> = OnceLock::new();
+static FONT_SEMIBOLD: OnceLock<Option<FontRef<'static>>> = OnceLock::new();
+static FONT_OVERLAY_BOLD: OnceLock<Option<FontRef<'static>>> = OnceLock::new();
+
+fn map_file_readonly_static(path: &str) -> Option<&'static [u8]> {
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let hfile = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        );
+        if hfile.is_null() || hfile == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut size: i64 = 0;
+        let ok = GetFileSizeEx(hfile, &mut size);
+        if ok == 0 || size <= 0 || size > 64 * 1024 * 1024 {
+            CloseHandle(hfile);
+            return None;
+        }
+        let hmap = CreateFileMappingW(hfile, null(), PAGE_READONLY, 0, 0, null());
+        CloseHandle(hfile);
+        if hmap.is_null() {
+            return None;
+        }
+        let ptr = MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(hmap);
+        if ptr.is_null() {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(ptr as *const u8, size as usize))
+    }
+}
+
+fn load_mapped_font(paths: &[&str]) -> Option<FontRef<'static>> {
+    for p in paths {
+        if let Some(bytes) = map_file_readonly_static(p) {
+            if let Ok(font) = FontRef::try_from_slice(bytes) {
+                return Some(font);
+            }
+        }
+    }
+    None
+}
+
+pub fn load_overlay_bold_font() -> Option<FontRef<'static>> {
+    FONT_OVERLAY_BOLD
+        .get_or_init(|| {
+            load_mapped_font(&[
+                r"C:\Windows\Fonts\segoeuib.ttf",
+                r"C:\Windows\Fonts\arialbd.ttf",
+                r"C:\Windows\Fonts\segoeui.ttf",
+            ])
+        })
+        .clone()
+}
+
+#[derive(Clone)]
 pub struct Fonts {
-    pub regular: Option<FontVec>,
-    pub bold: Option<FontVec>,
+    pub regular: Option<FontRef<'static>>,
+    pub bold: Option<FontRef<'static>>,
 }
 
 impl Fonts {
-    pub fn empty() -> Self {
-        Self {
-            regular: None,
-            bold: None,
-        }
-    }
-
-    pub fn is_loaded(&self) -> bool {
-        self.regular.is_some() || self.bold.is_some()
-    }
-
     pub fn load() -> Self {
-        let regular = load_font(&[
-            r"C:\Windows\Fonts\segoeui.ttf",
-            r"C:\Windows\Fonts\arial.ttf",
-        ]);
-        let bold = load_font(&[
-            r"C:\Windows\Fonts\seguisb.ttf",
-            r"C:\Windows\Fonts\segoeuib.ttf",
-            r"C:\Windows\Fonts\arialbd.ttf",
-            r"C:\Windows\Fonts\segoeui.ttf",
-        ]);
+        let regular = FONT_REGULAR
+            .get_or_init(|| {
+                load_mapped_font(&[
+                    r"C:\Windows\Fonts\segoeui.ttf",
+                    r"C:\Windows\Fonts\arial.ttf",
+                ])
+            })
+            .clone();
+        let bold = FONT_SEMIBOLD
+            .get_or_init(|| {
+                load_mapped_font(&[
+                    r"C:\Windows\Fonts\seguisb.ttf",
+                    r"C:\Windows\Fonts\segoeuib.ttf",
+                    r"C:\Windows\Fonts\arialbd.ttf",
+                    r"C:\Windows\Fonts\segoeui.ttf",
+                ])
+            })
+            .clone();
         Self { regular, bold }
     }
 
-    pub fn pick(&self, bold: bool) -> Option<&FontVec> {
+    pub fn pick(&self, bold: bool) -> Option<&FontRef<'static>> {
         if bold {
             self.bold.as_ref().or(self.regular.as_ref())
         } else {
             self.regular.as_ref().or(self.bold.as_ref())
         }
     }
-}
-
-fn load_font(paths: &[&str]) -> Option<FontVec> {
-    for p in paths {
-        if let Ok(bytes) = std::fs::read(p) {
-            if let Ok(font) = FontVec::try_from_vec(bytes) {
-                return Some(font);
-            }
-        }
-    }
-    None
 }
 
 pub struct Canvas {
@@ -130,8 +224,13 @@ impl Canvas {
             ..Default::default()
         };
         paint.set_color(color);
-        self.pixmap
-            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        self.pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 
     pub fn stroke_rounded_rect(&mut self, r: Rect, radius: f32, width: f32, color: Color) {
@@ -182,8 +281,13 @@ impl Canvas {
             ..Default::default()
         };
         paint.set_color(color);
-        self.pixmap
-            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        self.pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 
     pub fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, width: f32, color: Color) {
@@ -382,17 +486,9 @@ impl Canvas {
         self.draw_line(cx, y + 1.0, cx, split_y, 1.0, divider);
 
         if button == ClickButton::Middle {
-            self.fill_rounded_rect(
-                Rect::new(cx - 1.8, y + 2.6, 3.6, 5.4),
-                1.8,
-                highlight,
-            );
+            self.fill_rounded_rect(Rect::new(cx - 1.8, y + 2.6, 3.6, 5.4), 1.8, highlight);
         } else {
-            self.fill_rounded_rect(
-                Rect::new(cx - 1.1, y + 3.2, 2.2, 4.0),
-                1.1,
-                divider,
-            );
+            self.fill_rounded_rect(Rect::new(cx - 1.1, y + 3.2, 2.2, 4.0), 1.1, divider);
         }
 
         self.stroke_rounded_rect(Rect::new(x, y, w, h), r, 1.25, outline);
@@ -589,7 +685,15 @@ impl Canvas {
                 let ox = bb.min.x.floor() as i32;
                 let oy = bb.min.y.floor() as i32;
                 outlined.draw(|gx, gy, cov| {
-                    blend_pixel(&mut self.pixmap, ox + gx as i32, oy + gy as i32, r, g, b, cov);
+                    blend_pixel(
+                        &mut self.pixmap,
+                        ox + gx as i32,
+                        oy + gy as i32,
+                        r,
+                        g,
+                        b,
+                        cov,
+                    );
                 });
             }
         }
