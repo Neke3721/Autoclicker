@@ -50,6 +50,9 @@ fn main() {
 
     let initial_cfg = AppConfig::load();
     let initial_lang = initial_cfg.language;
+    if initial_cfg.sound_feedback {
+        engine::warmup_audio();
+    }
     let overlay = OverlayHandle::spawn(
         initial_cfg.overlay_position,
         initial_cfg.overlay_opacity,

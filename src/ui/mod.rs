@@ -8,7 +8,9 @@ use crate::config::{
     AppConfig, AutoStopMode, ClickButton, ClickPositionMode, ClickType, Language, OverlayPosition,
     Theme, TriggerMode,
 };
-use crate::engine::SharedState;
+use crate::engine::{
+    close_audio, list_open_windows, play_toggle_sound, OpenWindowInfo, RecordingMode, SharedState,
+};
 use crate::gfx::{Canvas, Fonts, Rect};
 use crate::overlay::OverlayHandle;
 use crate::tray::{self, TrayHandle};
@@ -20,7 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use target::TargetState;
-use theme::{apply_window_theme, palette, rgba, tr, RGB_ACCENT, RGB_MUTED, RGB_TEXT};
+use theme::{apply_window_theme, palette, rgba, tr, RGB_ACCENT, RGB_MUTED, RGB_TEXT, RGB_WARN};
 
 pub(super) const WINDOW_W: f32 = 392.0;
 pub(super) const TARGET_PANEL_W: f32 = 248.0;
@@ -45,6 +47,7 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
 const WM_ERASEBKGND: u32 = 0x0014;
+const WM_SHOWWINDOW: u32 = 0x0018;
 const WM_SETCURSOR: u32 = 0x0020;
 const WM_SETICON: u32 = 0x0080;
 const WM_KEYDOWN: u32 = 0x0100;
@@ -57,6 +60,7 @@ const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_DPICHANGED: u32 = 0x02E0;
 const WM_APP_REPAINT: u32 = 0x8020;
 const TARGET_TIMER_ID: usize = 2;
 
@@ -318,6 +322,7 @@ pub(super) enum ControlId {
     TrayBtn,
     TabClicker,
     TabOptions,
+    ProfileSlot(u8),
     CheckRandomCps,
     SliderCps,
     SliderCpsMin,
@@ -329,11 +334,15 @@ pub(super) enum ControlId {
     NumHoldMin,
     NumHoldMax,
     BtnHotkey,
+    BtnExitHotkey,
+    BtnClearExitHotkey,
     ModeToggle,
     ModeHold,
     BtnLeft,
     BtnRight,
     BtnMiddle,
+    BtnKeyboard,
+    BtnPressKey,
     TypeSingle,
     TypeDouble,
     PosCursor,
@@ -341,6 +350,10 @@ pub(super) enum ControlId {
     NumFixedX,
     NumFixedY,
     BtnPickPoint,
+    CheckWindowLock,
+    DropdownWindowLock,
+    WindowDropdownItem(u8),
+    BtnClearWindowLock,
     StopNone,
     StopClicks,
     StopSeconds,
@@ -351,6 +364,7 @@ pub(super) enum ControlId {
     DropdownItem(u8),
     SliderOpacity,
     NumOpacity,
+    CheckSoundFeedback,
     CheckCloseToTray,
 }
 
@@ -389,7 +403,6 @@ pub(super) struct WindowState {
     ui_handle: UiHandle,
     pub fonts: Fonts,
     pub canvas: Canvas,
-    bgra_buf: Vec<u8>,
     scale: f32,
     dpi: u32,
     logical_w: f32,
@@ -399,9 +412,12 @@ pub(super) struct WindowState {
     pub hovered: Option<ControlId>,
     tracking_mouse: bool,
     pub dropdown_open: bool,
+    pub window_dropdown_open: bool,
+    pub open_windows: Vec<OpenWindowInfo>,
     pub active_slider: Option<(ControlId, Rect)>,
     drag_num: Option<(ControlId, f32, i32, bool)>,
     pub focused_num: Option<(ControlId, String)>,
+    editing_profile: Option<(u8, String, bool)>,
     pub hitboxes: Vec<(ControlId, Rect)>,
     pub popup_hitboxes: Vec<(ControlId, Rect)>,
 }
@@ -411,13 +427,31 @@ thread_local! {
 }
 
 impl WindowState {
+    fn release_render_resources(&mut self) {
+        self.canvas = Canvas::new(1, 1, self.scale);
+        self.fonts = Fonts::empty();
+        self.logical_w = 0.0;
+        self.logical_h = 0.0;
+        self.hovered = None;
+        self.dropdown_open = false;
+        self.window_dropdown_open = false;
+        self.editing_profile = None;
+        self.open_windows.clear();
+        self.open_windows.shrink_to_fit();
+        trim_working_set();
+    }
+
     fn compute_content_height(&self, cfg: &AppConfig, has_hint: bool) -> f32 {
         let header_and_tabs: f32 = 12.0 + 30.0 + 10.0 + 30.0 + 10.0;
-        let footer: f32 = 10.0 + 20.0 + 12.0;
+        let footer: f32 = 10.0 + 26.0 + 10.0 + 20.0 + 10.0;
 
         let speed_h: f32 = if cfg.random_cps { 136.0 } else { 105.0 };
-        let act_h: f32 = if has_hint { 128.0 } else { 108.0 };
-        let click_h: f32 = 108.0;
+        let act_h: f32 = if has_hint { 160.0 } else { 142.0 };
+        let click_h: f32 = if cfg.click_button == ClickButton::Keyboard {
+            142.0
+        } else {
+            108.0
+        };
         let main_body = speed_h + 9.0 + act_h + 9.0 + click_h;
 
         let pos_h: f32 = if cfg.position_mode == ClickPositionMode::Fixed {
@@ -425,22 +459,27 @@ impl WindowState {
         } else {
             72.0
         };
+        let win_h: f32 = 46.0;
         let stop_h: f32 = if cfg.auto_stop_mode != AutoStopMode::None {
             104.0
         } else {
             72.0
         };
-        let ov_h: f32 = if cfg.overlay_enabled { 134.0 } else { 102.0 };
-        let app_h: f32 = 106.0;
-        let options_body = pos_h + 8.0 + stop_h + 8.0 + ov_h + 8.0 + app_h;
+        let ov_h: f32 = if cfg.overlay_enabled { 162.0 } else { 130.0 };
+        let app_h: f32 = 104.0;
+        let options_body = pos_h + 8.0 + win_h + 8.0 + stop_h + 8.0 + ov_h + 8.0 + app_h;
 
         (header_and_tabs + main_body.max(options_body) + footer).ceil()
     }
 
     fn ensure_window_size(&mut self, hwnd: *mut c_void, desired_w: f32, desired_h: f32) {
-        if (desired_w - self.logical_w).abs() < 1.0 && (desired_h - self.logical_h).abs() < 1.0 {
+        if (desired_w - self.logical_w).abs() < 1.0
+            && (desired_h - self.logical_h).abs() < 1.0
+            && self.canvas.pixmap.width() > 1
+        {
             return;
         }
+        let shrunk = self.logical_w > 0.0 && (desired_w < self.logical_w || desired_h < self.logical_h);
         self.logical_w = desired_w;
         self.logical_h = desired_h;
         let client_w = (desired_w * self.scale).round() as i32;
@@ -464,6 +503,9 @@ impl WindowState {
             );
         }
         self.canvas = Canvas::new(client_w.max(1) as u32, client_h.max(1) as u32, self.scale);
+        if shrunk {
+            trim_working_set();
+        }
     }
 
     fn record_target_hit(&mut self, hwnd: *mut c_void, mx: f32, my: f32) -> bool {
@@ -507,6 +549,7 @@ impl WindowState {
         }
         *self.shared.config.lock().unwrap() = new_cfg.clone();
         new_cfg.save();
+        self.shared.wake_listener();
     }
 
     fn get_numeric_val(&self, cfg: &AppConfig, id: ControlId) -> i32 {
@@ -574,6 +617,15 @@ impl WindowState {
         }
     }
 
+    fn commit_editing_profile(&mut self, hwnd: *mut c_void) {
+        if let Some((idx, text, _)) = self.editing_profile.take() {
+            let old_cfg = self.shared.config.lock().unwrap().clone();
+            let mut new_cfg = old_cfg.clone();
+            new_cfg.set_profile_name(idx, text);
+            self.apply_config_change(hwnd, &old_cfg, new_cfg);
+        }
+    }
+
     fn update_slider_from_x(&mut self, hwnd: *mut c_void, id: ControlId, rect: Rect, mx: f32) {
         let frac = ((mx - (rect.x + 6.0)) / (rect.w - 12.0).max(1.0)).clamp(0.0, 1.0);
         let old_cfg = self.shared.config.lock().unwrap().clone();
@@ -604,7 +656,7 @@ impl WindowState {
     }
 
     fn hit_test(&self, mx: f32, my: f32) -> Option<(ControlId, Rect)> {
-        if self.dropdown_open {
+        if self.dropdown_open || self.window_dropdown_open {
             for &(id, r) in self.popup_hitboxes.iter().rev() {
                 if r.contains(mx, my) {
                     return Some((id, r));
@@ -620,10 +672,15 @@ impl WindowState {
     }
 
     fn render(&mut self, hwnd: *mut c_void) {
+        if !self.fonts.is_loaded() {
+            self.fonts = Fonts::load();
+        }
+
         let cfg = self.shared.config.lock().unwrap().clone();
         let is_clicking = self.shared.clicking.load(Ordering::Acquire);
-        let is_recording = self.shared.recording_hotkey.load(Ordering::Acquire);
-        let is_picking = self.shared.picking_point.load(Ordering::Acquire);
+        let is_paused = is_clicking && self.shared.lock_paused.load(Ordering::Acquire);
+        let rec_mode = self.shared.recording_mode();
+        let is_picking_point = self.shared.picking_point.load(Ordering::Acquire);
         let recording_hint = *self.shared.recording_hint.lock().unwrap();
         let s = tr(cfg.language);
 
@@ -644,7 +701,9 @@ impl WindowState {
         let full_w = WINDOW_W - pad * 2.0;
         let mut y = pad;
 
-        let status_txt = if is_clicking {
+        let status_txt = if is_paused {
+            s.status_paused
+        } else if is_clicking {
             s.status_active
         } else {
             s.status_off
@@ -652,7 +711,9 @@ impl WindowState {
         let status_tw = self.canvas.measure_text(&self.fonts, true, 15.5, status_txt);
         let pill_w = 12.0 + 8.0 + 7.0 + status_tw + 12.0;
         let pill_r = Rect::new(pad, y + 1.0, pill_w, 28.0);
-        let (pill_bg, pill_bd, dot_c, txt_c) = if is_clicking {
+        let (pill_bg, pill_bd, dot_c, txt_c) = if is_paused {
+            (p.pill_paused_bg, p.pill_paused_bd, p.warn, RGB_WARN)
+        } else if is_clicking {
             (p.pill_active_bg, p.pill_active_bd, p.accent, RGB_ACCENT)
         } else {
             (p.card, p.border, rgba(142, 149, 162, 255), RGB_MUTED)
@@ -769,32 +830,94 @@ impl WindowState {
         );
         y += 30.0 + 10.0;
 
-        let overlay_dropdown_anchor = match self.tab {
+        let (overlay_dropdown_anchor, window_dropdown_anchor) = match self.tab {
             ActiveTab::Main => {
-                self.render_clicker_tab(&cfg, is_recording, recording_hint, pad, full_w, y, p, &s);
-                None
+                self.render_clicker_tab(&cfg, rec_mode, recording_hint, pad, full_w, y, p, &s);
+                (None, None)
             }
             ActiveTab::Options => {
-                self.render_options_tab(&cfg, is_picking, pad, full_w, y, p, &s)
+                self.render_options_tab(&cfg, is_picking_point, pad, full_w, y, p, &s)
             }
         };
+
+        let prof_y = self.logical_h - 66.0;
+        let prof_w = (full_w - 12.0) / 3.0;
+        for idx in 0..3u8 {
+            let px = pad + idx as f32 * (prof_w + 6.0);
+            let pr = Rect::new(px, prof_y, prof_w, 26.0);
+            let cid = ControlId::ProfileSlot(idx);
+            if let Some((edit_idx, ref buf, fresh)) = self.editing_profile {
+                if edit_idx == idx {
+                    self.canvas
+                        .rounded_box(pr, 6.0, p.num_focus_bg, 1.5, p.accent);
+                    let tw = self.canvas.measure_text(&self.fonts, true, 16.0, buf);
+                    if fresh && !buf.is_empty() {
+                        let sel_w = (tw + 8.0).min(pr.w - 8.0);
+                        self.canvas.fill_rounded_rect(
+                            Rect::new(pr.cx() - sel_w * 0.5, pr.y + 3.5, sel_w, pr.h - 7.0),
+                            3.5,
+                            rgba(46, 204, 113, 110),
+                        );
+                    }
+                    if !buf.is_empty() {
+                        self.canvas.draw_text_centered(
+                            &self.fonts,
+                            true,
+                            16.0,
+                            pr.cx(),
+                            pr.cy(),
+                            buf,
+                            (255, 255, 255),
+                        );
+                    }
+                    if !fresh {
+                        let caret_x = (pr.cx() + tw * 0.5 + 2.0).min(pr.right() - 5.0);
+                        self.canvas.draw_line(
+                            caret_x,
+                            pr.y + 5.5,
+                            caret_x,
+                            pr.y + pr.h - 5.5,
+                            1.5,
+                            p.accent,
+                        );
+                    }
+                    self.hitboxes.push((cid, pr));
+                    continue;
+                }
+            }
+            let raw_name = cfg.profile_display_name(idx);
+            let max_chars = ((prof_w - 12.0) / 8.0).floor().max(6.0) as usize;
+            let label = if raw_name.chars().count() > max_chars {
+                let mut t: String = raw_name.chars().take(max_chars.saturating_sub(1)).collect();
+                t.push('…');
+                t
+            } else {
+                raw_name
+            };
+            self.draw_seg(pr, &label, cfg.active_profile == idx, cid);
+        }
 
         let mode_txt = match cfg.trigger_mode {
             TriggerMode::Toggle => s.footer_toggle,
             TriggerMode::Hold => s.footer_hold,
         };
-        let footer = format!(
-            "[{}] {}   •   [F7] {}",
-            cfg.hotkey.display(cfg.language),
-            mode_txt,
-            s.footer_exit
-        );
+        let footer = if let Some(ex) = cfg.exit_hotkey {
+            format!(
+                "[{}] {}   •   [{}] {}",
+                cfg.hotkey.display(cfg.language),
+                mode_txt,
+                ex.display(cfg.language),
+                s.footer_exit
+            )
+        } else {
+            format!("[{}] {}", cfg.hotkey.display(cfg.language), mode_txt)
+        };
         self.canvas.draw_text_centered(
             &self.fonts,
             false,
             14.0,
             WINDOW_W * 0.5,
-            self.logical_h - 21.0,
+            self.logical_h - 20.0,
             &footer,
             RGB_MUTED,
         );
@@ -810,24 +933,22 @@ impl WindowState {
                 self.dropdown_open = false;
             }
         }
+        if self.window_dropdown_open {
+            if let Some(anchor) = window_dropdown_anchor {
+                self.render_window_dropdown(&cfg, anchor, p, &s);
+            } else {
+                self.window_dropdown_open = false;
+            }
+        }
     }
 
     fn blit_to_hdc(&mut self, hdc: *mut c_void) {
         let w = self.canvas.pixmap.width();
         let h = self.canvas.pixmap.height();
-        let src = self.canvas.pixmap.data();
-        if self.bgra_buf.len() != src.len() {
-            self.bgra_buf.resize(src.len(), 0);
-        }
-        for (dst_px, src_px) in self
-            .bgra_buf
-            .chunks_exact_mut(4)
-            .zip(src.chunks_exact(4))
-        {
-            dst_px[0] = src_px[2];
-            dst_px[1] = src_px[1];
-            dst_px[2] = src_px[0];
-            dst_px[3] = 255;
+        let data = self.canvas.pixmap.data_mut();
+        for px in data.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            px[3] = 255;
         }
 
         let bmi = BITMAPINFO {
@@ -858,7 +979,7 @@ impl WindowState {
                 0,
                 w as i32,
                 h as i32,
-                self.bgra_buf.as_ptr() as *const c_void,
+                data.as_ptr() as *const c_void,
                 &bmi,
                 DIB_RGB_COLORS,
                 SRCCOPY,
@@ -866,12 +987,38 @@ impl WindowState {
         }
     }
 
+    fn start_recording(&mut self, mode: RecordingMode) {
+        let current = self.shared.recording_mode();
+        let next = if current == mode {
+            RecordingMode::None
+        } else {
+            mode
+        };
+        if next != RecordingMode::None {
+            self.shared
+                .set_clicking(false, &self.overlay, &self.ui_handle);
+            self.shared.picking_point.store(false, Ordering::Release);
+        }
+        *self.shared.recording_hint.lock().unwrap() = None;
+        self.shared.set_recording_mode(next);
+    }
+
     fn handle_click(&mut self, hwnd: *mut c_void, id: ControlId, rect: Rect, mx: f32) {
         if id != ControlId::DropdownOverlayPos && !matches!(id, ControlId::DropdownItem(_)) {
             self.dropdown_open = false;
         }
+        if id != ControlId::DropdownWindowLock && !matches!(id, ControlId::WindowDropdownItem(_)) {
+            self.window_dropdown_open = false;
+        }
         if !id.is_numeric() {
             self.commit_focused_num(hwnd);
+        }
+        let keep_profile_edit = matches!(
+            id,
+            ControlId::ProfileSlot(idx) if self.editing_profile.as_ref().map(|(e, _, _)| *e) == Some(idx)
+        );
+        if !keep_profile_edit {
+            self.commit_editing_profile(hwnd);
         }
 
         let old_cfg = self.shared.config.lock().unwrap().clone();
@@ -897,7 +1044,7 @@ impl WindowState {
                 unsafe {
                     ShowWindow(hwnd, SW_HIDE);
                 }
-                trim_working_set();
+                self.release_render_resources();
                 return;
             }
             ControlId::TabClicker => {
@@ -906,6 +1053,21 @@ impl WindowState {
             ControlId::TabOptions => {
                 self.tab = ActiveTab::Options;
             }
+            ControlId::ProfileSlot(idx) => {
+                if self.editing_profile.as_ref().map(|(e, _, _)| *e) == Some(idx) {
+                    return;
+                }
+                if idx != cfg.active_profile {
+                    if self.shared.clicking.load(Ordering::Acquire) {
+                        self.shared
+                            .set_clicking(false, &self.overlay, &self.ui_handle);
+                    }
+                    self.shared.set_recording_mode(RecordingMode::None);
+                    self.shared.picking_point.store(false, Ordering::Release);
+                    *self.shared.recording_hint.lock().unwrap() = None;
+                    cfg.switch_profile(idx);
+                }
+            }
             ControlId::CheckRandomCps => {
                 cfg.random_cps = !cfg.random_cps;
             }
@@ -913,21 +1075,28 @@ impl WindowState {
                 cfg.real_hold_duration = !cfg.real_hold_duration;
             }
             ControlId::BtnHotkey => {
-                let is_rec = self.shared.recording_hotkey.load(Ordering::Acquire);
-                let next = !is_rec;
-                if next {
-                    self.shared
-                        .set_clicking(false, &self.overlay, &self.ui_handle);
-                    self.shared.picking_point.store(false, Ordering::Release);
-                }
+                self.start_recording(RecordingMode::StartHotkey);
+                return;
+            }
+            ControlId::BtnExitHotkey => {
+                self.start_recording(RecordingMode::ExitHotkey);
+                return;
+            }
+            ControlId::BtnClearExitHotkey => {
+                cfg.exit_hotkey = None;
                 *self.shared.recording_hint.lock().unwrap() = None;
-                self.shared.recording_hotkey.store(next, Ordering::Release);
+                self.shared.set_recording_mode(RecordingMode::None);
             }
             ControlId::ModeToggle => cfg.trigger_mode = TriggerMode::Toggle,
             ControlId::ModeHold => cfg.trigger_mode = TriggerMode::Hold,
             ControlId::BtnLeft => cfg.click_button = ClickButton::Left,
             ControlId::BtnRight => cfg.click_button = ClickButton::Right,
             ControlId::BtnMiddle => cfg.click_button = ClickButton::Middle,
+            ControlId::BtnKeyboard => cfg.click_button = ClickButton::Keyboard,
+            ControlId::BtnPressKey => {
+                self.start_recording(RecordingMode::PressKey);
+                return;
+            }
             ControlId::TypeSingle => cfg.click_type = ClickType::Single,
             ControlId::TypeDouble => cfg.click_type = ClickType::Double,
             ControlId::PosCursor => cfg.position_mode = ClickPositionMode::Cursor,
@@ -938,11 +1107,36 @@ impl WindowState {
                 if next {
                     self.shared
                         .set_clicking(false, &self.overlay, &self.ui_handle);
-                    self.shared
-                        .recording_hotkey
-                        .store(false, Ordering::Release);
+                    self.shared.set_recording_mode(RecordingMode::None);
                 }
                 self.shared.picking_point.store(next, Ordering::Release);
+                self.shared.wake_listener();
+                return;
+            }
+            ControlId::CheckWindowLock => {
+                cfg.window_lock_enabled = !cfg.window_lock_enabled;
+            }
+            ControlId::DropdownWindowLock => {
+                let next = !self.window_dropdown_open;
+                if next {
+                    self.open_windows = list_open_windows();
+                }
+                self.window_dropdown_open = next;
+                return;
+            }
+            ControlId::WindowDropdownItem(idx) => {
+                if let Some(win) = self.open_windows.get(idx as usize) {
+                    cfg.window_lock_process = win.process.clone();
+                    cfg.window_lock_title = win.title.clone();
+                    cfg.window_lock_enabled = true;
+                }
+                self.window_dropdown_open = false;
+            }
+            ControlId::BtnClearWindowLock => {
+                cfg.window_lock_process.clear();
+                cfg.window_lock_title.clear();
+                cfg.window_lock_enabled = false;
+                self.window_dropdown_open = false;
             }
             ControlId::StopNone => cfg.auto_stop_mode = AutoStopMode::None,
             ControlId::StopClicks => cfg.auto_stop_mode = AutoStopMode::Clicks,
@@ -959,6 +1153,14 @@ impl WindowState {
             ControlId::DropdownItem(v) => {
                 cfg.overlay_position = OverlayPosition::from_u8(v);
                 self.dropdown_open = false;
+            }
+            ControlId::CheckSoundFeedback => {
+                cfg.sound_feedback = !cfg.sound_feedback;
+                if cfg.sound_feedback {
+                    play_toggle_sound(true);
+                } else {
+                    close_audio();
+                }
             }
             ControlId::CheckCloseToTray => {
                 cfg.close_to_tray = !cfg.close_to_tray;
@@ -1005,6 +1207,55 @@ unsafe extern "system" fn main_wnd_proc(
     match msg {
         WM_ERASEBKGND => return 1,
         WM_APP_REPAINT => {
+            invalidate(hwnd);
+            return 0;
+        }
+        WM_SHOWWINDOW => {
+            if wparam != 0 {
+                invalidate(hwnd);
+            }
+        }
+        WM_DPICHANGED => {
+            let new_dpi = ((wparam & 0xFFFF) as u32).max(96);
+            let new_scale = new_dpi as f32 / 96.0;
+            let suggested = &*(lparam as *const RECT);
+            UI_STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.dpi = new_dpi;
+                    st.scale = new_scale;
+                    st.logical_w = 0.0;
+                    st.logical_h = 0.0;
+                    let cfg = st.shared.config.lock().unwrap().clone();
+                    let has_hint = st.shared.recording_hint.lock().unwrap().is_some();
+                    let w = if st.target.open {
+                        WINDOW_W + TARGET_PANEL_W
+                    } else {
+                        WINDOW_W
+                    };
+                    let h = st.compute_content_height(&cfg, has_hint);
+                    let client_w = (w * new_scale).round() as i32;
+                    let client_h = (h * new_scale).round() as i32;
+                    let mut rc = RECT {
+                        left: 0,
+                        top: 0,
+                        right: client_w,
+                        bottom: client_h,
+                    };
+                    AdjustWindowRectExForDpi(&mut rc, WINDOW_STYLE, 0, 0, new_dpi);
+                    SetWindowPos(
+                        hwnd,
+                        null_mut(),
+                        suggested.left,
+                        suggested.top,
+                        rc.right - rc.left,
+                        rc.bottom - rc.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    st.logical_w = w;
+                    st.logical_h = h;
+                    st.canvas = Canvas::new(client_w.max(1) as u32, client_h.max(1) as u32, new_scale);
+                }
+            });
             invalidate(hwnd);
             return 0;
         }
@@ -1099,21 +1350,57 @@ unsafe extern "system" fn main_wnd_proc(
                     let (mx, my) = lparam_xy(lparam, st.scale);
                     if st.record_target_hit(hwnd, mx, my) {
                         st.dropdown_open = false;
+                        st.window_dropdown_open = false;
                         st.commit_focused_num(hwnd);
+                        st.commit_editing_profile(hwnd);
                         return;
                     }
                     if let Some((id, rect)) = st.hit_test(mx, my) {
                         st.handle_click(hwnd, id, rect, mx);
                     } else {
                         st.dropdown_open = false;
+                        st.window_dropdown_open = false;
                         st.commit_focused_num(hwnd);
+                        st.commit_editing_profile(hwnd);
                     }
                 }
             });
             invalidate(hwnd);
             return 0;
         }
-        WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+        WM_RBUTTONDOWN => {
+            let mut handled = false;
+            UI_STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    let (mx, my) = lparam_xy(lparam, st.scale);
+                    if st.record_target_hit(hwnd, mx, my) {
+                        handled = true;
+                        return;
+                    }
+                    if let Some((ControlId::ProfileSlot(idx), _)) = st.hit_test(mx, my) {
+                        st.dropdown_open = false;
+                        st.window_dropdown_open = false;
+                        st.commit_focused_num(hwnd);
+                        if st.editing_profile.as_ref().map(|(e, _, _)| *e) != Some(idx) {
+                            st.commit_editing_profile(hwnd);
+                            let cur_name = st
+                                .shared
+                                .config
+                                .lock()
+                                .unwrap()
+                                .profile_display_name(idx);
+                            st.editing_profile = Some((idx, cur_name, true));
+                        }
+                        handled = true;
+                    }
+                }
+            });
+            if handled {
+                invalidate(hwnd);
+                return 0;
+            }
+        }
+        WM_MBUTTONDOWN => {
             let mut hit = false;
             UI_STATE.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
@@ -1229,7 +1516,30 @@ unsafe extern "system" fn main_wnd_proc(
             let mut handled = false;
             UI_STATE.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
-                    if st.focused_num.is_some() {
+                    if st.editing_profile.is_some() {
+                        match wparam {
+                            VK_RETURN => {
+                                st.commit_editing_profile(hwnd);
+                                handled = true;
+                            }
+                            VK_ESCAPE => {
+                                st.editing_profile = None;
+                                handled = true;
+                            }
+                            VK_BACK => {
+                                if let Some((_, ref mut buf, ref mut fresh)) = st.editing_profile {
+                                    if *fresh {
+                                        buf.clear();
+                                        *fresh = false;
+                                    } else {
+                                        buf.pop();
+                                    }
+                                }
+                                handled = true;
+                            }
+                            _ => {}
+                        }
+                    } else if st.focused_num.is_some() {
                         match wparam {
                             VK_RETURN => {
                                 st.commit_focused_num(hwnd);
@@ -1247,8 +1557,9 @@ unsafe extern "system" fn main_wnd_proc(
                             }
                             _ => {}
                         }
-                    } else if wparam == VK_ESCAPE && st.dropdown_open {
+                    } else if wparam == VK_ESCAPE && (st.dropdown_open || st.window_dropdown_open) {
                         st.dropdown_open = false;
+                        st.window_dropdown_open = false;
                         handled = true;
                     }
                 }
@@ -1262,7 +1573,20 @@ unsafe extern "system" fn main_wnd_proc(
             let mut handled = false;
             UI_STATE.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
-                    if let Some((fid, ref mut buf)) = st.focused_num {
+                    if let Some((_, ref mut buf, ref mut fresh)) = st.editing_profile {
+                        if let Some(ch) = char::from_u32(wparam as u32) {
+                            if !ch.is_control() {
+                                if *fresh {
+                                    buf.clear();
+                                    *fresh = false;
+                                }
+                                if buf.chars().count() < 16 {
+                                    buf.push(ch);
+                                    handled = true;
+                                }
+                            }
+                        }
+                    } else if let Some((fid, ref mut buf)) = st.focused_num {
                         if let Some(ch) = char::from_u32(wparam as u32) {
                             let allow_minus =
                                 matches!(fid, ControlId::NumFixedX | ControlId::NumFixedY)
@@ -1308,11 +1632,14 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_CLOSE => {
             let should_hide = UI_STATE.with(|cell| {
-                cell.borrow()
-                    .as_ref()
+                cell.borrow_mut()
+                    .as_mut()
                     .map(|st| {
                         let hide = st.shared.config.lock().unwrap().close_to_tray;
-                        if !hide {
+                        if hide {
+                            ShowWindow(hwnd, SW_HIDE);
+                            st.release_render_resources();
+                        } else {
                             st.tray.remove();
                         }
                         hide
@@ -1320,8 +1647,6 @@ unsafe extern "system" fn main_wnd_proc(
                     .unwrap_or(false)
             });
             if should_hide {
-                ShowWindow(hwnd, SW_HIDE);
-                trim_working_set();
                 return 0;
             }
             tray::hide_main_window();
@@ -1374,7 +1699,7 @@ pub fn run_window(
 
         let sys_dpi = GetDpiForSystem().max(96);
         let scale = sys_dpi as f32 / 96.0;
-        let initial_h = 540.0;
+        let initial_h = 610.0;
         let client_w = (WINDOW_W * scale).round() as i32;
         let client_h = (initial_h * scale).round() as i32;
 
@@ -1433,7 +1758,6 @@ pub fn run_window(
                 ui_handle,
                 fonts: Fonts::load(),
                 canvas: Canvas::new(actual_w, actual_h, actual_scale),
-                bgra_buf: Vec::new(),
                 scale: actual_scale,
                 dpi: actual_dpi,
                 logical_w: 0.0,
@@ -1443,10 +1767,13 @@ pub fn run_window(
                 hovered: None,
                 tracking_mouse: false,
                 dropdown_open: false,
+                window_dropdown_open: false,
+                open_windows: Vec::new(),
                 active_slider: None,
                 drag_num: None,
                 focused_num: None,
-                hitboxes: Vec::with_capacity(32),
+                editing_profile: None,
+                hitboxes: Vec::with_capacity(40),
                 popup_hitboxes: Vec::with_capacity(8),
             });
         });

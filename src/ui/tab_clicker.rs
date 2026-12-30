@@ -1,15 +1,34 @@
-use crate::config::{AppConfig, ClickButton, ClickType, TriggerMode};
-use crate::engine::{current_modifiers, RecordingHint};
+use crate::config::{format_vk, AppConfig, ClickButton, ClickType, TriggerMode};
+use crate::engine::{current_modifiers, RecordingHint, RecordingMode};
 use crate::gfx::Rect;
 use crate::ui::theme::{Palette, Strings, RGB_MUTED, RGB_TEXT, RGB_WARN};
 use crate::ui::{ControlId, WindowState};
+
+fn format_recording_preview(default_prompt: &str) -> String {
+    let (ctrl, alt, shift) = current_modifiers();
+    let mut parts = Vec::new();
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    if parts.is_empty() {
+        default_prompt.to_string()
+    } else {
+        format!("{} + ...", parts.join(" + "))
+    }
+}
 
 impl WindowState {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_clicker_tab(
         &mut self,
         cfg: &AppConfig,
-        is_recording: bool,
+        rec_mode: RecordingMode,
         recording_hint: Option<RecordingHint>,
         pad: f32,
         full_w: f32,
@@ -127,7 +146,7 @@ impl WindowState {
 
         y += speed_h + 9.0;
 
-        let act_h = if recording_hint.is_some() { 128.0 } else { 108.0 };
+        let act_h = if recording_hint.is_some() { 160.0 } else { 142.0 };
         self.canvas
             .rounded_box(Rect::new(pad, y, full_w, act_h), 9.0, p.card, 1.0, p.border);
         self.canvas.draw_text_left(
@@ -154,24 +173,10 @@ impl WindowState {
             RGB_MUTED,
         );
 
+        let rec_start = rec_mode == RecordingMode::StartHotkey;
         let hk_hov = self.hovered == Some(ControlId::BtnHotkey);
-        let hk_text = if is_recording {
-            let (ctrl, alt, shift) = current_modifiers();
-            let mut parts = Vec::new();
-            if ctrl {
-                parts.push("Ctrl");
-            }
-            if alt {
-                parts.push("Alt");
-            }
-            if shift {
-                parts.push("Shift");
-            }
-            if parts.is_empty() {
-                s.press_key.to_string()
-            } else {
-                format!("{} + ...", parts.join(" + "))
-            }
+        let hk_text = if rec_start {
+            format_recording_preview(s.press_key)
         } else {
             cfg.hotkey.display(cfg.language)
         };
@@ -180,7 +185,7 @@ impl WindowState {
             6.0,
             if hk_hov { p.hover } else { p.surface },
             1.0,
-            if is_recording {
+            if rec_start {
                 p.warn
             } else if hk_hov {
                 p.sel_border
@@ -190,12 +195,12 @@ impl WindowState {
         );
         self.canvas.draw_text_centered(
             &self.fonts,
-            !is_recording,
+            !rec_start,
             16.0,
             hk_r.cx(),
             hk_r.cy(),
             &hk_text,
-            if is_recording { RGB_WARN } else { RGB_TEXT },
+            if rec_start { RGB_WARN } else { RGB_TEXT },
         );
         self.hitboxes.push((ControlId::BtnHotkey, hk_r));
 
@@ -223,21 +228,101 @@ impl WindowState {
             ControlId::ModeHold,
         );
 
-        if let Some(RecordingHint::F7Reserved) = recording_hint {
+        let exit_y = y + 100.0;
+        self.canvas.draw_text_left(
+            &self.fonts,
+            false,
+            16.5,
+            cx,
+            exit_y + 14.0,
+            s.exit_label,
+            RGB_MUTED,
+        );
+        let has_exit = cfg.exit_hotkey.is_some();
+        let clear_w = 28.0;
+        let exit_btn_w = if has_exit {
+            field_w - clear_w - 6.0
+        } else {
+            field_w
+        };
+        let exit_r = Rect::new(field_x, exit_y, exit_btn_w, 28.0);
+        let rec_exit = rec_mode == RecordingMode::ExitHotkey;
+        let exit_hov = self.hovered == Some(ControlId::BtnExitHotkey);
+        let exit_text = if rec_exit {
+            format_recording_preview(s.press_key)
+        } else if let Some(ex) = cfg.exit_hotkey {
+            ex.display(cfg.language)
+        } else {
+            s.disabled.to_string()
+        };
+        self.canvas.rounded_box(
+            exit_r,
+            6.0,
+            if exit_hov { p.hover } else { p.surface },
+            1.0,
+            if rec_exit {
+                p.warn
+            } else if exit_hov {
+                p.sel_border
+            } else {
+                p.border
+            },
+        );
+        self.canvas.draw_text_centered(
+            &self.fonts,
+            has_exit && !rec_exit,
+            15.5,
+            exit_r.cx(),
+            exit_r.cy(),
+            &exit_text,
+            if rec_exit {
+                RGB_WARN
+            } else if has_exit {
+                RGB_TEXT
+            } else {
+                RGB_MUTED
+            },
+        );
+        self.hitboxes.push((ControlId::BtnExitHotkey, exit_r));
+
+        if has_exit {
+            let clr_r = Rect::new(exit_r.right() + 6.0, exit_y, clear_w, 28.0);
+            let clr_hov = self.hovered == Some(ControlId::BtnClearExitHotkey);
+            self.canvas.rounded_box(
+                clr_r,
+                6.0,
+                if clr_hov { p.hover } else { p.surface },
+                1.0,
+                if clr_hov { p.sel_border } else { p.border },
+            );
+            self.canvas.draw_text_centered(
+                &self.fonts,
+                false,
+                16.0,
+                clr_r.cx(),
+                clr_r.cy(),
+                "×",
+                if clr_hov { RGB_TEXT } else { RGB_MUTED },
+            );
+            self.hitboxes.push((ControlId::BtnClearExitHotkey, clr_r));
+        }
+
+        if let Some(RecordingHint::HotkeyConflict) = recording_hint {
             self.canvas.draw_text_left(
                 &self.fonts,
                 false,
                 14.0,
                 cx,
-                y + 110.0,
-                s.f7_reserved,
+                y + 143.0,
+                s.hotkey_conflict,
                 RGB_WARN,
             );
         }
 
         y += act_h + 9.0;
 
-        let click_h = 108.0;
+        let is_keyboard = cfg.click_button == ClickButton::Keyboard;
+        let click_h = if is_keyboard { 142.0 } else { 108.0 };
         self.canvas
             .rounded_box(Rect::new(pad, y, full_w, click_h), 9.0, p.card, 1.0, p.border);
         self.canvas.draw_text_left(
@@ -260,15 +345,16 @@ impl WindowState {
             s.button_label,
             RGB_MUTED,
         );
-        let third_fw = (field_w - 12.0) / 3.0;
+        let quarter_fw = (field_w - 18.0) / 4.0;
         let btns = [
             (ClickButton::Left, ControlId::BtnLeft),
             (ClickButton::Right, ControlId::BtnRight),
             (ClickButton::Middle, ControlId::BtnMiddle),
+            (ClickButton::Keyboard, ControlId::BtnKeyboard),
         ];
         for (i, (b, cid)) in btns.iter().enumerate() {
-            let bx = field_x + i as f32 * (third_fw + 6.0);
-            let r = Rect::new(bx, btn_y, third_fw, 28.0);
+            let bx = field_x + i as f32 * (quarter_fw + 6.0);
+            let r = Rect::new(bx, btn_y, quarter_fw, 28.0);
             let selected = cfg.click_button == *b;
             let hov = self.hovered == Some(*cid);
             let fill = if selected {
@@ -284,29 +370,78 @@ impl WindowState {
                 p.border
             };
             self.canvas.rounded_box(r, 6.0, fill, 1.0, border);
-            self.canvas
-                .draw_mouse_icon(r.cx(), r.cy(), *b, selected, hov);
+            if *b == ClickButton::Keyboard {
+                self.canvas
+                    .draw_keyboard_icon(r.cx(), r.cy(), selected, hov);
+            } else {
+                self.canvas
+                    .draw_mouse_icon(r.cx(), r.cy(), *b, selected, hov);
+            }
             self.hitboxes.push((*cid, r));
         }
 
-        let type_y = y + 66.0;
+        let mut next_y = y + 66.0;
+        if is_keyboard {
+            self.canvas.draw_text_left(
+                &self.fonts,
+                false,
+                16.5,
+                cx,
+                next_y + 14.0,
+                s.key_label,
+                RGB_MUTED,
+            );
+            let key_r = Rect::new(field_x, next_y, field_w, 28.0);
+            let rec_key = rec_mode == RecordingMode::PressKey;
+            let key_hov = self.hovered == Some(ControlId::BtnPressKey);
+            let key_text = if rec_key {
+                s.press_key.to_string()
+            } else {
+                format_vk(cfg.click_key_vk)
+            };
+            self.canvas.rounded_box(
+                key_r,
+                6.0,
+                if key_hov { p.hover } else { p.surface },
+                1.0,
+                if rec_key {
+                    p.warn
+                } else if key_hov {
+                    p.sel_border
+                } else {
+                    p.border
+                },
+            );
+            self.canvas.draw_text_centered(
+                &self.fonts,
+                !rec_key,
+                16.0,
+                key_r.cx(),
+                key_r.cy(),
+                &key_text,
+                if rec_key { RGB_WARN } else { RGB_TEXT },
+            );
+            self.hitboxes.push((ControlId::BtnPressKey, key_r));
+            next_y += 34.0;
+        }
+
         self.canvas.draw_text_left(
             &self.fonts,
             false,
             16.5,
             cx,
-            type_y + 14.0,
+            next_y + 14.0,
             s.type_label,
             RGB_MUTED,
         );
         self.draw_seg(
-            Rect::new(field_x, type_y, half_fw, 28.0),
+            Rect::new(field_x, next_y, half_fw, 28.0),
             ClickType::Single.label(cfg.language),
             cfg.click_type == ClickType::Single,
             ControlId::TypeSingle,
         );
         self.draw_seg(
-            Rect::new(field_x + half_fw + 6.0, type_y, half_fw, 28.0),
+            Rect::new(field_x + half_fw + 6.0, next_y, half_fw, 28.0),
             ClickType::Double.label(cfg.language),
             cfg.click_type == ClickType::Double,
             ControlId::TypeDouble,

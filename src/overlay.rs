@@ -42,6 +42,7 @@ const WM_APP_SET_OPACITY: u32 = 0x8002;
 const WM_APP_SET_POSITION: u32 = 0x8003;
 const WM_APP_SET_LANGUAGE: u32 = 0x8004;
 const WM_APP_SET_THEME: u32 = 0x8005;
+const WM_APP_SET_PAUSED: u32 = 0x8006;
 const FADE_TIMER_ID: usize = 1;
 const FADE_INTERVAL_MS: u32 = 15;
 const FADE_STEP: i32 = 28;
@@ -200,6 +201,7 @@ extern "system" {
 
 struct OverlayAnimState {
     visible: bool,
+    paused: bool,
     current_alpha: i32,
     max_alpha: i32,
     timer_active: bool,
@@ -215,6 +217,7 @@ thread_local! {
     static ANIM_STATE: RefCell<OverlayAnimState> = const {
         RefCell::new(OverlayAnimState {
             visible: false,
+            paused: false,
             current_alpha: 0,
             max_alpha: 255,
             timer_active: false,
@@ -228,10 +231,12 @@ thread_local! {
     };
 }
 
-fn overlay_text(lang: Language) -> &'static str {
-    match lang {
-        Language::En => "ACTIVATED",
-        Language::Pl => "AKTYWOWANY",
+fn overlay_text(lang: Language, paused: bool) -> &'static str {
+    match (lang, paused) {
+        (Language::En, false) => "ACTIVATED",
+        (Language::En, true) => "PAUSED",
+        (Language::Pl, false) => "AKTYWOWANY",
+        (Language::Pl, true) => "WSTRZYMANY",
     }
 }
 
@@ -343,8 +348,13 @@ fn blend_text_pixel(pixmap: &mut Pixmap, px: i32, py: i32, r: u8, g: u8, b: u8, 
     data[idx + 3] = ((sa + da * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
 }
 
-fn render_overlay_bgra(scale: f32, lang: Language, theme: Theme) -> (u32, u32, Vec<u8>) {
-    let text = overlay_text(lang);
+fn render_overlay_bgra(
+    scale: f32,
+    lang: Language,
+    theme: Theme,
+    paused: bool,
+) -> (u32, u32, Vec<u8>) {
+    let text = overlay_text(lang, paused);
     let font = load_system_bold_font();
     let px_scale = PxScale::from(16.0 * scale);
     let height = (36.0 * scale).round() as u32;
@@ -434,10 +444,15 @@ fn render_overlay_bgra(scale: f32, lang: Language, theme: Theme) -> (u32, u32, V
     }
 
     let dot_cy = h * 0.5;
+    let (dr, dg, db, tr, tg, tb) = if paused {
+        (245, 198, 92, 248, 232, 192)
+    } else {
+        (46, 204, 113, 236, 246, 241)
+    };
     let glow_layers = [
-        (6.2 * scale, Color::from_rgba8(46, 204, 113, 45)),
-        (4.5 * scale, Color::from_rgba8(46, 204, 113, 95)),
-        (3.2 * scale, Color::from_rgba8(46, 204, 113, 255)),
+        (6.2 * scale, Color::from_rgba8(dr, dg, db, 45)),
+        (4.5 * scale, Color::from_rgba8(dr, dg, db, 95)),
+        (3.2 * scale, Color::from_rgba8(dr, dg, db, 255)),
     ];
     for (r, color) in glow_layers {
         if let Some(circle) = PathBuilder::from_circle(dot_cx, dot_cy, r) {
@@ -464,9 +479,9 @@ fn render_overlay_bgra(scale: f32, lang: Language, theme: Theme) -> (u32, u32, V
                         &mut pixmap,
                         ox + gx as i32,
                         oy + gy as i32,
-                        236,
-                        246,
-                        241,
+                        tr,
+                        tg,
+                        tb,
                         cov,
                     );
                 });
@@ -487,9 +502,10 @@ unsafe fn upload_overlay_surface(
     pos: OverlayPosition,
     lang: Language,
     theme: Theme,
+    paused: bool,
     alpha: u8,
 ) -> (i32, i32) {
-    let (width, height, bgra) = render_overlay_bgra(scale, lang, theme);
+    let (width, height, bgra) = render_overlay_bgra(scale, lang, theme, paused);
     let (pos_x, pos_y) = compute_overlay_pos(pos, width as i32, height as i32, scale);
 
     let screen_dc = GetDC(null_mut());
@@ -619,12 +635,12 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_APP_SET_LANGUAGE => {
             let lang = Language::from_u8(wparam as u8);
-            let (scale, pos, theme, alpha) = ANIM_STATE.with(|cell| {
+            let (scale, pos, theme, paused, alpha) = ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
                 st.language = lang;
-                (st.scale, st.position, st.theme, st.current_alpha as u8)
+                (st.scale, st.position, st.theme, st.paused, st.current_alpha as u8)
             });
-            let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, theme, alpha);
+            let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, theme, paused, alpha);
             ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
                 st.width = w;
@@ -634,17 +650,38 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_APP_SET_THEME => {
             let theme = Theme::from_u8(wparam as u8);
-            let (scale, pos, lang, alpha) = ANIM_STATE.with(|cell| {
+            let (scale, pos, lang, paused, alpha) = ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
                 st.theme = theme;
-                (st.scale, st.position, st.language, st.current_alpha as u8)
+                (st.scale, st.position, st.language, st.paused, st.current_alpha as u8)
             });
-            let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, theme, alpha);
+            let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, theme, paused, alpha);
             ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
                 st.width = w;
                 st.height = h;
             });
+            return 0;
+        }
+        WM_APP_SET_PAUSED => {
+            let paused = wparam != 0;
+            let changed = ANIM_STATE.with(|cell| {
+                let mut st = cell.borrow_mut();
+                if st.paused == paused {
+                    None
+                } else {
+                    st.paused = paused;
+                    Some((st.scale, st.position, st.language, st.theme, st.current_alpha as u8))
+                }
+            });
+            if let Some((scale, pos, lang, theme, alpha)) = changed {
+                let (w, h) = upload_overlay_surface(hwnd, scale, pos, lang, theme, paused, alpha);
+                ANIM_STATE.with(|cell| {
+                    let mut st = cell.borrow_mut();
+                    st.width = w;
+                    st.height = h;
+                });
+            }
             return 0;
         }
         WM_TIMER if wparam == FADE_TIMER_ID => {
@@ -736,8 +773,15 @@ impl OverlayHandle {
                 return;
             }
 
-            let (w, h) =
-                upload_overlay_surface(hwnd, scale, initial_position, initial_lang, initial_theme, 0);
+            let (w, h) = upload_overlay_surface(
+                hwnd,
+                scale,
+                initial_position,
+                initial_lang,
+                initial_theme,
+                false,
+                0,
+            );
 
             ANIM_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
@@ -824,6 +868,15 @@ impl OverlayHandle {
         if !hwnd.is_null() {
             unsafe {
                 PostMessageW(hwnd, WM_APP_SET_THEME, theme.to_u8() as usize, 0);
+            }
+        }
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        let hwnd = self.hwnd.load(Ordering::Acquire) as *mut c_void;
+        if !hwnd.is_null() {
+            unsafe {
+                PostMessageW(hwnd, WM_APP_SET_PAUSED, paused as usize, 0);
             }
         }
     }

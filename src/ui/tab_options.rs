@@ -5,18 +5,29 @@ use crate::gfx::Rect;
 use crate::ui::theme::{rgba, Palette, Strings, RGB_MUTED, RGB_TEXT, RGB_WARN};
 use crate::ui::{ControlId, WindowState};
 
+fn truncate_text(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        text.to_string()
+    } else {
+        let mut s: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
+}
+
 impl WindowState {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_options_tab(
         &mut self,
         cfg: &AppConfig,
-        is_picking: bool,
+        is_picking_point: bool,
         pad: f32,
         full_w: f32,
         mut y: f32,
         p: Palette,
         s: &Strings,
-    ) -> Option<Rect> {
+    ) -> (Option<Rect>, Option<Rect>) {
         let cx = pad + 12.0;
         let cw = full_w - 24.0;
         let mut overlay_dropdown_anchor = None;
@@ -88,7 +99,7 @@ impl WindowState {
                 6.0,
                 if pick_hov { p.hover } else { p.surface },
                 1.0,
-                if is_picking {
+                if is_picking_point {
                     p.warn
                 } else if pick_hov {
                     p.sel_border
@@ -102,17 +113,112 @@ impl WindowState {
                 15.0,
                 pick_r.cx(),
                 pick_r.cy(),
-                if is_picking {
+                if is_picking_point {
                     s.pick_prompt
                 } else {
                     s.pick_point
                 },
-                if is_picking { RGB_WARN } else { RGB_TEXT },
+                if is_picking_point { RGB_WARN } else { RGB_TEXT },
             );
             self.hitboxes.push((ControlId::BtnPickPoint, pick_r));
         }
 
         y += pos_h + 8.0;
+
+        let win_h = 46.0;
+        self.canvas
+            .rounded_box(Rect::new(pad, y, full_w, win_h), 9.0, p.card, 1.0, p.border);
+
+        let wl_row_y = y + 11.0;
+        let wl_tw = self
+            .canvas
+            .measure_text(&self.fonts, false, 16.5, s.window_lock);
+        self.draw_checkbox(
+            Rect::new(cx, wl_row_y, 17.0 + 7.0 + wl_tw, 24.0),
+            s.window_lock,
+            cfg.window_lock_enabled,
+            ControlId::CheckWindowLock,
+        );
+
+        let has_win_target = cfg.has_window_lock_target();
+        let clr_w = if has_win_target { 26.0 } else { 0.0 };
+        let clr_gap = if has_win_target { 5.0 } else { 0.0 };
+        let win_dd_w = (cw - (17.0 + 7.0 + wl_tw + 12.0) - clr_w - clr_gap).clamp(115.0, 176.0);
+        let win_dd_x = cx + cw - clr_w - clr_gap - win_dd_w;
+        let win_dd_r = Rect::new(win_dd_x, wl_row_y - 2.0, win_dd_w, 28.0);
+        let win_dd_hov = self.hovered == Some(ControlId::DropdownWindowLock);
+        let win_dd_fill = if self.window_dropdown_open {
+            p.selected
+        } else if win_dd_hov {
+            p.hover
+        } else {
+            p.surface
+        };
+        self.canvas.rounded_box(
+            win_dd_r,
+            6.0,
+            win_dd_fill,
+            1.0,
+            if self.window_dropdown_open || win_dd_hov {
+                p.sel_border
+            } else {
+                p.border
+            },
+        );
+        let max_win_chars = ((win_dd_w - 28.0) / 7.5).floor().max(10.0) as usize;
+        let win_dd_label = if !cfg.window_lock_process.is_empty() {
+            truncate_text(&cfg.window_lock_process, max_win_chars)
+        } else if !cfg.window_lock_title.is_empty() {
+            truncate_text(&cfg.window_lock_title, max_win_chars)
+        } else {
+            s.select_window.to_string()
+        };
+        self.canvas.draw_text_left(
+            &self.fonts,
+            false,
+            14.5,
+            win_dd_r.x + 9.0,
+            win_dd_r.cy(),
+            &win_dd_label,
+            if has_win_target && cfg.window_lock_enabled {
+                RGB_TEXT
+            } else {
+                RGB_MUTED
+            },
+        );
+        self.canvas.draw_chevron_down(
+            win_dd_r.right() - 12.0,
+            win_dd_r.cy(),
+            3.6,
+            rgba(142, 149, 162, 255),
+        );
+        self.hitboxes
+            .push((ControlId::DropdownWindowLock, win_dd_r));
+        let window_dropdown_anchor = Some(win_dd_r);
+
+        if has_win_target {
+            let clr_r = Rect::new(win_dd_r.right() + 5.0, wl_row_y - 2.0, 26.0, 28.0);
+            let clr_hov = self.hovered == Some(ControlId::BtnClearWindowLock);
+            self.canvas.rounded_box(
+                clr_r,
+                6.0,
+                if clr_hov { p.hover } else { p.surface },
+                1.0,
+                if clr_hov { p.sel_border } else { p.border },
+            );
+            self.canvas.draw_text_centered(
+                &self.fonts,
+                false,
+                16.0,
+                clr_r.cx(),
+                clr_r.cy(),
+                "×",
+                if clr_hov { RGB_TEXT } else { RGB_MUTED },
+            );
+            self.hitboxes.push((ControlId::BtnClearWindowLock, clr_r));
+        }
+
+        y += win_h + 8.0;
 
         let stop_h = if cfg.auto_stop_mode != AutoStopMode::None {
             104.0
@@ -195,7 +301,7 @@ impl WindowState {
 
         y += stop_h + 8.0;
 
-        let ov_h = if cfg.overlay_enabled { 134.0 } else { 102.0 };
+        let ov_h = if cfg.overlay_enabled { 162.0 } else { 130.0 };
         self.canvas
             .rounded_box(Rect::new(pad, y, full_w, ov_h), 9.0, p.card, 1.0, p.border);
         self.canvas.draw_text_left(
@@ -284,6 +390,17 @@ impl WindowState {
             next_y += 32.0;
         }
 
+        let snd_tw = self
+            .canvas
+            .measure_text(&self.fonts, false, 16.5, s.sound_feedback);
+        self.draw_checkbox(
+            Rect::new(cx, next_y, 17.0 + 7.0 + snd_tw, 24.0),
+            s.sound_feedback,
+            cfg.sound_feedback,
+            ControlId::CheckSoundFeedback,
+        );
+        next_y += 28.0;
+
         let ctt_tw = self
             .canvas
             .measure_text(&self.fonts, false, 16.5, s.close_to_tray);
@@ -296,7 +413,7 @@ impl WindowState {
 
         y += ov_h + 8.0;
 
-        let app_h = 106.0;
+        let app_h = 104.0;
         self.canvas
             .rounded_box(Rect::new(pad, y, full_w, app_h), 9.0, p.card, 1.0, p.border);
         self.canvas.draw_text_left(
@@ -362,7 +479,111 @@ impl WindowState {
             ControlId::LangPl,
         );
 
-        overlay_dropdown_anchor
+        (overlay_dropdown_anchor, window_dropdown_anchor)
+    }
+
+    pub(super) fn render_window_dropdown(
+        &mut self,
+        cfg: &AppConfig,
+        anchor: Rect,
+        p: Palette,
+        s: &Strings,
+    ) {
+        let item_h = 28.0;
+        let max_items = 9usize;
+        let count = self.open_windows.len().min(max_items);
+        let rows = count.max(1);
+        let popup_w = anchor.w.max(256.0);
+        let popup_x = (anchor.right() - popup_w).max(16.0);
+        let popup_h = item_h * rows as f32 + 6.0;
+        let space_below = self.logical_h - anchor.y - anchor.h - 14.0;
+        let popup_y = if space_below >= popup_h {
+            anchor.y + anchor.h + 4.0
+        } else {
+            (anchor.y - popup_h - 4.0).max(12.0)
+        };
+        let popup_r = Rect::new(popup_x, popup_y, popup_w, popup_h);
+        self.canvas
+            .rounded_box(popup_r, 7.0, p.popup_bg, 1.0, p.sel_border);
+
+        if count == 0 {
+            self.canvas.draw_text_centered(
+                &self.fonts,
+                false,
+                14.5,
+                popup_r.cx(),
+                popup_r.cy(),
+                s.no_open_windows,
+                RGB_MUTED,
+            );
+            return;
+        }
+
+        let max_chars = ((popup_w - 22.0) / 7.5).floor().max(16.0) as usize;
+        for idx in 0..count {
+            let win = self.open_windows[idx].clone();
+            let item_r = Rect::new(
+                popup_r.x + 3.0,
+                popup_r.y + 3.0 + idx as f32 * item_h,
+                popup_r.w - 6.0,
+                item_h,
+            );
+            let cid = ControlId::WindowDropdownItem(idx as u8);
+            let is_cur = if !win.process.is_empty() && !cfg.window_lock_process.is_empty() {
+                cfg.window_lock_process.eq_ignore_ascii_case(&win.process)
+            } else {
+                cfg.window_lock_title == win.title
+            };
+            let is_hov = self.hovered == Some(cid);
+            if is_hov || is_cur {
+                self.canvas.fill_rounded_rect(
+                    item_r,
+                    5.0,
+                    if is_hov { p.hover } else { p.selected },
+                );
+            }
+            if !win.process.is_empty() {
+                let proc_display = truncate_text(&win.process, max_chars);
+                self.canvas.draw_text_left(
+                    &self.fonts,
+                    is_cur,
+                    14.0,
+                    item_r.x + 9.0,
+                    item_r.cy(),
+                    &proc_display,
+                    if is_cur || is_hov { RGB_TEXT } else { (200, 206, 218) },
+                );
+                let proc_w = self
+                    .canvas
+                    .measure_text(&self.fonts, is_cur, 14.0, &proc_display);
+                let rem_w = item_r.w - 18.0 - proc_w - 8.0;
+                if rem_w > 46.0 && !win.title.is_empty() {
+                    let title_chars = (rem_w / 7.2).floor().max(4.0) as usize;
+                    let title_display = truncate_text(&win.title, title_chars);
+                    self.canvas.draw_text_left(
+                        &self.fonts,
+                        false,
+                        13.5,
+                        item_r.x + 9.0 + proc_w + 8.0,
+                        item_r.cy(),
+                        &title_display,
+                        RGB_MUTED,
+                    );
+                }
+            } else {
+                let display = truncate_text(&win.title, max_chars);
+                self.canvas.draw_text_left(
+                    &self.fonts,
+                    is_cur,
+                    14.0,
+                    item_r.x + 9.0,
+                    item_r.cy(),
+                    &display,
+                    if is_cur || is_hov { RGB_TEXT } else { RGB_MUTED },
+                );
+            }
+            self.popup_hitboxes.push((cid, item_r));
+        }
     }
 
     pub(super) fn render_overlay_dropdown(&mut self, cfg: &AppConfig, anchor: Rect, p: Palette) {

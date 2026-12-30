@@ -5,7 +5,9 @@ pub const VK_RBUTTON: u32 = 0x02;
 pub const VK_MBUTTON: u32 = 0x04;
 pub const VK_XBUTTON1: u32 = 0x05;
 pub const VK_XBUTTON2: u32 = 0x06;
+pub const VK_E: u32 = 0x45;
 pub const VK_F6: u32 = 0x75;
+pub const VK_F7: u32 = 0x76;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Language {
@@ -118,6 +120,15 @@ impl Default for Hotkey {
 }
 
 impl Hotkey {
+    pub fn default_exit() -> Self {
+        Self {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            trigger: Trigger::Key(VK_F7),
+        }
+    }
+
     pub fn matches(&self, ctrl: bool, alt: bool, shift: bool) -> bool {
         if self.trigger.is_mouse() && !self.ctrl && !self.alt && !self.shift {
             return true;
@@ -152,6 +163,7 @@ pub enum ClickButton {
     Left,
     Right,
     Middle,
+    Keyboard,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -246,9 +258,8 @@ impl OverlayPosition {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct AppConfig {
-    pub language: Language,
-    pub theme: Theme,
+pub struct ProfileConfig {
+    pub name: String,
 
     pub cps: u32,
     pub random_cps: bool,
@@ -263,6 +274,7 @@ pub struct AppConfig {
     pub trigger_mode: TriggerMode,
 
     pub click_button: ClickButton,
+    pub click_key_vk: u32,
     pub click_type: ClickType,
 
     pub auto_stop_mode: AutoStopMode,
@@ -273,18 +285,15 @@ pub struct AppConfig {
     pub fixed_x: i32,
     pub fixed_y: i32,
 
-    pub overlay_enabled: bool,
-    pub overlay_position: OverlayPosition,
-    pub overlay_opacity: f32,
-
-    pub close_to_tray: bool,
+    pub window_lock_enabled: bool,
+    pub window_lock_process: String,
+    pub window_lock_title: String,
 }
 
-impl Default for AppConfig {
+impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
-            language: Language::En,
-            theme: Theme::Oled,
+            name: String::new(),
 
             cps: 10,
             random_cps: false,
@@ -299,6 +308,7 @@ impl Default for AppConfig {
             trigger_mode: TriggerMode::Toggle,
 
             click_button: ClickButton::Left,
+            click_key_vk: VK_E,
             click_type: ClickType::Single,
 
             auto_stop_mode: AutoStopMode::None,
@@ -309,16 +319,279 @@ impl Default for AppConfig {
             fixed_x: 960,
             fixed_y: 540,
 
+            window_lock_enabled: false,
+            window_lock_process: String::new(),
+            window_lock_title: String::new(),
+        }
+    }
+}
+
+impl ProfileConfig {
+    pub fn preset_fast() -> Self {
+        Self {
+            cps: 14,
+            random_cps: true,
+            cps_min: 12,
+            cps_max: 16,
+            real_hold_duration: true,
+            hold_min_ms: 15,
+            hold_max_ms: 35,
+            ..Self::default()
+        }
+    }
+
+    pub fn preset_afk() -> Self {
+        Self {
+            cps: 2,
+            random_cps: false,
+            cps_min: 1,
+            cps_max: 3,
+            real_hold_duration: true,
+            hold_min_ms: 30,
+            hold_max_ms: 60,
+            click_button: ClickButton::Keyboard,
+            click_key_vk: VK_E,
+            ..Self::default()
+        }
+    }
+
+    pub fn display_name(&self, idx: usize, lang: Language) -> String {
+        let trimmed = self.name.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else {
+            let prefix = match lang {
+                Language::En => "Profile",
+                Language::Pl => "Profil",
+            };
+            format!("{} {}", prefix, idx + 1)
+        }
+    }
+
+    pub fn sanitize(&mut self) {
+        self.name = self.name.trim().chars().take(16).collect();
+        self.cps = self.cps.clamp(1, 50);
+        self.cps_min = self.cps_min.clamp(1, 50);
+        self.cps_max = self.cps_max.clamp(1, 50);
+        if self.cps_min > self.cps_max {
+            self.cps_max = self.cps_min;
+        }
+        self.hold_min_ms = self.hold_min_ms.clamp(1, 150);
+        self.hold_max_ms = self.hold_max_ms.clamp(1, 150);
+        if self.hold_min_ms > self.hold_max_ms {
+            self.hold_max_ms = self.hold_min_ms;
+        }
+        self.auto_stop_clicks = self.auto_stop_clicks.clamp(1, 1_000_000);
+        self.auto_stop_seconds = self.auto_stop_seconds.clamp(1, 86_400);
+        if self.click_key_vk == 0 || self.click_key_vk > 254 {
+            self.click_key_vk = VK_E;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub language: Language,
+    pub theme: Theme,
+
+    pub active_profile: u8,
+    pub profiles: Vec<ProfileConfig>,
+
+    pub cps: u32,
+    pub random_cps: bool,
+    pub cps_min: u32,
+    pub cps_max: u32,
+
+    pub real_hold_duration: bool,
+    pub hold_min_ms: u32,
+    pub hold_max_ms: u32,
+
+    pub hotkey: Hotkey,
+    pub exit_hotkey: Option<Hotkey>,
+    pub trigger_mode: TriggerMode,
+
+    pub click_button: ClickButton,
+    pub click_key_vk: u32,
+    pub click_type: ClickType,
+
+    pub auto_stop_mode: AutoStopMode,
+    pub auto_stop_clicks: u32,
+    pub auto_stop_seconds: u32,
+
+    pub position_mode: ClickPositionMode,
+    pub fixed_x: i32,
+    pub fixed_y: i32,
+
+    pub window_lock_enabled: bool,
+    pub window_lock_process: String,
+    pub window_lock_title: String,
+
+    pub overlay_enabled: bool,
+    pub overlay_position: OverlayPosition,
+    pub overlay_opacity: f32,
+
+    pub sound_feedback: bool,
+    pub close_to_tray: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        let p0 = ProfileConfig::default();
+        let p1 = ProfileConfig::preset_fast();
+        let p2 = ProfileConfig::preset_afk();
+        Self {
+            language: Language::En,
+            theme: Theme::Oled,
+
+            active_profile: 0,
+            profiles: vec![p0, p1, p2],
+
+            cps: 10,
+            random_cps: false,
+            cps_min: 10,
+            cps_max: 14,
+
+            real_hold_duration: true,
+            hold_min_ms: 15,
+            hold_max_ms: 40,
+
+            hotkey: Hotkey::default(),
+            exit_hotkey: Some(Hotkey::default_exit()),
+            trigger_mode: TriggerMode::Toggle,
+
+            click_button: ClickButton::Left,
+            click_key_vk: VK_E,
+            click_type: ClickType::Single,
+
+            auto_stop_mode: AutoStopMode::None,
+            auto_stop_clicks: 100,
+            auto_stop_seconds: 60,
+
+            position_mode: ClickPositionMode::Cursor,
+            fixed_x: 960,
+            fixed_y: 540,
+
+            window_lock_enabled: false,
+            window_lock_process: String::new(),
+            window_lock_title: String::new(),
+
             overlay_enabled: true,
             overlay_position: OverlayPosition::RightCenter,
             overlay_opacity: 1.0,
 
+            sound_feedback: false,
             close_to_tray: true,
         }
     }
 }
 
 impl AppConfig {
+    pub fn snapshot_profile(&self) -> ProfileConfig {
+        let existing_name = self
+            .profiles
+            .get(self.active_profile as usize)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        ProfileConfig {
+            name: existing_name,
+            cps: self.cps,
+            random_cps: self.random_cps,
+            cps_min: self.cps_min,
+            cps_max: self.cps_max,
+            real_hold_duration: self.real_hold_duration,
+            hold_min_ms: self.hold_min_ms,
+            hold_max_ms: self.hold_max_ms,
+            hotkey: self.hotkey,
+            trigger_mode: self.trigger_mode,
+            click_button: self.click_button,
+            click_key_vk: self.click_key_vk,
+            click_type: self.click_type,
+            auto_stop_mode: self.auto_stop_mode,
+            auto_stop_clicks: self.auto_stop_clicks,
+            auto_stop_seconds: self.auto_stop_seconds,
+            position_mode: self.position_mode,
+            fixed_x: self.fixed_x,
+            fixed_y: self.fixed_y,
+            window_lock_enabled: self.window_lock_enabled,
+            window_lock_process: self.window_lock_process.clone(),
+            window_lock_title: self.window_lock_title.clone(),
+        }
+    }
+
+    pub fn apply_profile(&mut self, p: &ProfileConfig) {
+        self.cps = p.cps;
+        self.random_cps = p.random_cps;
+        self.cps_min = p.cps_min;
+        self.cps_max = p.cps_max;
+        self.real_hold_duration = p.real_hold_duration;
+        self.hold_min_ms = p.hold_min_ms;
+        self.hold_max_ms = p.hold_max_ms;
+        self.hotkey = p.hotkey;
+        self.trigger_mode = p.trigger_mode;
+        self.click_button = p.click_button;
+        self.click_key_vk = p.click_key_vk;
+        self.click_type = p.click_type;
+        self.auto_stop_mode = p.auto_stop_mode;
+        self.auto_stop_clicks = p.auto_stop_clicks;
+        self.auto_stop_seconds = p.auto_stop_seconds;
+        self.position_mode = p.position_mode;
+        self.fixed_x = p.fixed_x;
+        self.fixed_y = p.fixed_y;
+        self.window_lock_enabled = p.window_lock_enabled;
+        self.window_lock_process = p.window_lock_process.clone();
+        self.window_lock_title = p.window_lock_title.clone();
+    }
+
+    pub fn ensure_profiles(&mut self) {
+        if self.profiles.len() != 3 {
+            let current = self.snapshot_profile();
+            self.profiles = vec![current, ProfileConfig::preset_fast(), ProfileConfig::preset_afk()];
+            self.active_profile = 0;
+        }
+        if self.active_profile > 2 {
+            self.active_profile = 0;
+        }
+    }
+
+    pub fn sync_active_profile(&mut self) {
+        self.ensure_profiles();
+        let snap = self.snapshot_profile();
+        let idx = self.active_profile as usize;
+        self.profiles[idx] = snap;
+    }
+
+    pub fn switch_profile(&mut self, idx: u8) {
+        let target = idx.min(2);
+        self.sync_active_profile();
+        if target == self.active_profile {
+            return;
+        }
+        self.active_profile = target;
+        let next = self.profiles[target as usize].clone();
+        self.apply_profile(&next);
+        self.sanitize();
+    }
+
+    pub fn profile_display_name(&self, idx: u8) -> String {
+        let i = (idx as usize).min(2);
+        if let Some(p) = self.profiles.get(i) {
+            p.display_name(i, self.language)
+        } else {
+            ProfileConfig::default().display_name(i, self.language)
+        }
+    }
+
+    pub fn set_profile_name(&mut self, idx: u8, name: String) {
+        self.ensure_profiles();
+        let i = (idx as usize).min(2);
+        self.profiles[i].name = name.trim().chars().take(16).collect();
+    }
+
+    pub fn has_window_lock_target(&self) -> bool {
+        !self.window_lock_process.is_empty() || !self.window_lock_title.is_empty()
+    }
+
     pub fn sanitize(&mut self) {
         self.cps = self.cps.clamp(1, 50);
         self.cps_min = self.cps_min.clamp(1, 50);
@@ -334,6 +607,14 @@ impl AppConfig {
         self.auto_stop_clicks = self.auto_stop_clicks.clamp(1, 1_000_000);
         self.auto_stop_seconds = self.auto_stop_seconds.clamp(1, 86_400);
         self.overlay_opacity = self.overlay_opacity.clamp(0.25, 1.0);
+        if self.click_key_vk == 0 || self.click_key_vk > 254 {
+            self.click_key_vk = VK_E;
+        }
+        self.ensure_profiles();
+        for p in &mut self.profiles {
+            p.sanitize();
+        }
+        self.sync_active_profile();
     }
 
     pub fn load() -> Self {

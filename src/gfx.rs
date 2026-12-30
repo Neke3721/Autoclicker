@@ -47,6 +47,17 @@ pub struct Fonts {
 }
 
 impl Fonts {
+    pub fn empty() -> Self {
+        Self {
+            regular: None,
+            bold: None,
+        }
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.regular.is_some() || self.bold.is_some()
+    }
+
     pub fn load() -> Self {
         let regular = load_font(&[
             r"C:\Windows\Fonts\segoeui.ttf",
@@ -364,7 +375,7 @@ impl Canvas {
                     );
                 }
             }
-            ClickButton::Middle => {}
+            ClickButton::Middle | ClickButton::Keyboard => {}
         }
 
         self.draw_line(x + 1.0, split_y, x + w - 1.0, split_y, 1.0, divider);
@@ -385,6 +396,33 @@ impl Canvas {
         }
 
         self.stroke_rounded_rect(Rect::new(x, y, w, h), r, 1.25, outline);
+    }
+
+    pub fn draw_keyboard_icon(&mut self, cx: f32, cy: f32, selected: bool, hovered: bool) {
+        let w = 20.0;
+        let h = 13.0;
+        let x = cx - w * 0.5;
+        let y = cy - h * 0.5;
+        let outline = if selected || hovered {
+            Color::from_rgba8(232, 236, 242, 255)
+        } else {
+            Color::from_rgba8(142, 149, 162, 255)
+        };
+        let key_col = if selected || hovered {
+            Color::from_rgba8(245, 248, 252, 255)
+        } else {
+            Color::from_rgba8(185, 192, 204, 255)
+        };
+
+        self.stroke_rounded_rect(Rect::new(x, y, w, h), 2.8, 1.25, outline);
+        for row in 0..2 {
+            let ky = y + 3.0 + row as f32 * 3.2;
+            for col in 0..4 {
+                let kx = x + 3.0 + col as f32 * 3.7;
+                self.fill_rounded_rect(Rect::new(kx, ky, 2.5, 2.0), 0.5, key_col);
+            }
+        }
+        self.fill_rounded_rect(Rect::new(x + 5.2, y + 9.4, 9.6, 1.8), 0.6, key_col);
     }
 
     pub fn draw_flag(&mut self, r: Rect, lang: Language) {
