@@ -154,19 +154,6 @@ pub enum ClickButton {
     Middle,
 }
 
-impl ClickButton {
-    pub fn label(self, lang: Language) -> &'static str {
-        match (self, lang) {
-            (ClickButton::Left, Language::En) => "LMB",
-            (ClickButton::Right, Language::En) => "RMB",
-            (ClickButton::Middle, Language::En) => "MMB",
-            (ClickButton::Left, Language::Pl) => "LPM",
-            (ClickButton::Right, Language::Pl) => "PPM",
-            (ClickButton::Middle, Language::Pl) => "ŚPM",
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ClickType {
     Single,

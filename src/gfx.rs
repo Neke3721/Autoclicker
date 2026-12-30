@@ -1,4 +1,4 @@
-use crate::config::Language;
+use crate::config::{ClickButton, Language};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -175,6 +175,45 @@ impl Canvas {
             .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
+    pub fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, width: f32, color: Color) {
+        let Some(path) = PathBuilder::from_circle(self.s(cx), self.s(cy), self.s(radius)) else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color(color);
+        let stroke = Stroke {
+            width: self.s(width),
+            ..Default::default()
+        };
+        self.pixmap
+            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    pub fn draw_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Color) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(self.s(x1), self.s(y1));
+        pb.line_to(self.s(x2), self.s(y2));
+        let Some(path) = pb.finish() else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color(color);
+        let stroke = Stroke {
+            width: self.s(width),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        self.pixmap
+            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
     pub fn draw_checkmark(&mut self, r: Rect, color: Color) {
         let mut pb = PathBuilder::new();
         pb.move_to(self.s(r.x + r.w * 0.22), self.s(r.y + r.h * 0.52));
@@ -219,6 +258,133 @@ impl Canvas {
         };
         self.pixmap
             .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    pub fn draw_mouse_icon(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        button: ClickButton,
+        selected: bool,
+        hovered: bool,
+    ) {
+        let w = 13.0;
+        let h = 19.0;
+        let x = cx - w * 0.5;
+        let y = cy - h * 0.5;
+        let r: f32 = 6.2;
+        let split_y = y + 8.8;
+
+        let outline = if selected || hovered {
+            Color::from_rgba8(215, 220, 230, 255)
+        } else {
+            Color::from_rgba8(130, 136, 148, 255)
+        };
+        let divider = if selected || hovered {
+            Color::from_rgba8(140, 146, 158, 255)
+        } else {
+            Color::from_rgba8(88, 94, 106, 255)
+        };
+        let highlight = if selected || hovered {
+            Color::from_rgba8(250, 252, 255, 255)
+        } else {
+            Color::from_rgba8(224, 228, 236, 255)
+        };
+
+        let inset = 1.2;
+        let ir = (r - inset).max(1.0);
+        let k = 0.552_284_8 * ir;
+
+        match button {
+            ClickButton::Left => {
+                let lx = x + inset;
+                let ty = y + inset;
+                let rx = cx - 0.5;
+                let by = split_y - 0.5;
+                let mut pb = PathBuilder::new();
+                pb.move_to(self.s(rx), self.s(ty));
+                pb.line_to(self.s(lx + ir), self.s(ty));
+                pb.cubic_to(
+                    self.s(lx + ir - k),
+                    self.s(ty),
+                    self.s(lx),
+                    self.s(ty + ir - k),
+                    self.s(lx),
+                    self.s(ty + ir),
+                );
+                pb.line_to(self.s(lx), self.s(by));
+                pb.line_to(self.s(rx), self.s(by));
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    let mut paint = Paint {
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    paint.set_color(highlight);
+                    self.pixmap.fill_path(
+                        &path,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+            ClickButton::Right => {
+                let lx = cx + 0.5;
+                let ty = y + inset;
+                let rx = x + w - inset;
+                let by = split_y - 0.5;
+                let mut pb = PathBuilder::new();
+                pb.move_to(self.s(lx), self.s(ty));
+                pb.line_to(self.s(rx - ir), self.s(ty));
+                pb.cubic_to(
+                    self.s(rx - ir + k),
+                    self.s(ty),
+                    self.s(rx),
+                    self.s(ty + ir - k),
+                    self.s(rx),
+                    self.s(ty + ir),
+                );
+                pb.line_to(self.s(rx), self.s(by));
+                pb.line_to(self.s(lx), self.s(by));
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    let mut paint = Paint {
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    paint.set_color(highlight);
+                    self.pixmap.fill_path(
+                        &path,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+            ClickButton::Middle => {}
+        }
+
+        self.draw_line(x + 1.0, split_y, x + w - 1.0, split_y, 1.0, divider);
+        self.draw_line(cx, y + 1.0, cx, split_y, 1.0, divider);
+
+        if button == ClickButton::Middle {
+            self.fill_rounded_rect(
+                Rect::new(cx - 1.8, y + 2.6, 3.6, 5.4),
+                1.8,
+                highlight,
+            );
+        } else {
+            self.fill_rounded_rect(
+                Rect::new(cx - 1.1, y + 3.2, 2.2, 4.0),
+                1.1,
+                divider,
+            );
+        }
+
+        self.stroke_rounded_rect(Rect::new(x, y, w, h), r, 1.25, outline);
     }
 
     pub fn draw_flag(&mut self, r: Rect, lang: Language) {
